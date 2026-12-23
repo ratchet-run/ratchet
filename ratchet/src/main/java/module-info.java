@@ -24,6 +24,7 @@ module run.ratchet.ri {
   requires jakarta.inject;
   requires jakarta.interceptor;
   requires jakarta.json.bind;
+  requires static jakarta.servlet;
   requires jakarta.transaction;
   requires java.management;
   requires java.naming;
@@ -44,6 +45,7 @@ module run.ratchet.ri {
 
   opens run.ratchet.ri.cdi;
   opens run.ratchet.ri.cdi.internal;
+  opens run.ratchet.ri.cdi.web;
   opens run.ratchet.ri.core;
   opens run.ratchet.ri.core.internal;
   opens run.ratchet.ri.payload;

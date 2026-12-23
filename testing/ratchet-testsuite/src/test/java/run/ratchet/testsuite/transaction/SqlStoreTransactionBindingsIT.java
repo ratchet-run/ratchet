@@ -23,7 +23,7 @@ import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.Extension;
-import jakarta.enterprise.inject.spi.ProcessObserverMethod;
+import jakarta.enterprise.inject.spi.ProcessAnnotatedType;
 import jakarta.inject.Inject;
 import jakarta.interceptor.AroundInvoke;
 import jakarta.interceptor.Interceptor;
@@ -38,6 +38,7 @@ import org.jboss.arquillian.container.test.api.Deployment;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
+import run.ratchet.ri.cdi.internal.RatchetAutoStart;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.sql.CdiStoreTransactionProbe;
 import run.ratchet.tck.store.sql.SqlStoreCompletionTransaction;
@@ -90,22 +91,11 @@ public class SqlStoreTransactionBindingsIT extends BaseRatchetIT {
     return new CdiStoreTransactionProbe(store, registry());
   }
 
-  /**
-   * GlassFish creates application interceptors against a component naming context. During the
-   * scheduler's context-initialization observer that context is still absent. In this test WAR,
-   * leave the SQL store proxy's first use to the test request. The ordinary lifecycle deployments
-   * continue starting their workers on context initialization.
-   */
+  /** Leave the first use of the store to the test request on GlassFish. */
   public static class StoreOnlyDeployment implements Extension {
-    void omitWorkerStartup(@Observes ProcessObserverMethod<?, ?> event) {
-      var method = event.getAnnotatedMethod().getJavaMember();
-      if (method
-              .getDeclaringClass()
-              .getName()
-              .equals("run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle")
-          && method.getName().equals("onStartup")) {
-        event.veto();
-      }
+    void omitWorkerStartup(@Observes ProcessAnnotatedType<RatchetAutoStart> event) {
+      // Both the CDI observer and the web listener use this bean.
+      event.veto();
     }
   }
 

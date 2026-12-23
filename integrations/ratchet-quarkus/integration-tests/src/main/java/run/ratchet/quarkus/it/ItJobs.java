@@ -26,11 +26,8 @@ import run.ratchet.api.Recurring;
 
 /**
  * A trivial CDI bean exercising both Ratchet job paths under Quarkus: a method reference submitted
- * on demand ({@link #recordRun()}), and a {@code @Recurring}-annotated method registered at
- * startup. The recurring registration only happens once {@link
- * run.ratchet.ri.cdi.RatchetRuntimeStart} fires (see {@code RecurringJobProcessor.onRuntimeStart}),
- * so this bean firing at all is proof that the deferred-start wiring works end to end on a live
- * Quarkus boot, not just in a unit test.
+ * on demand ({@link #recordRun()}), and a {@code @Recurring}-annotated method registered at startup
+ * by the Quarkus startup trigger.
  */
 @ApplicationScoped
 public class ItJobs {
@@ -106,7 +103,7 @@ public class ItJobs {
     return submitterCases.contains(value);
   }
 
-  /** Registered via onRuntimeStart() at Quarkus boot; fires every second. */
+  /** Fires every second after Quarkus starts Ratchet. */
   @Recurring(id = "it-recurring-job", cron = "0/1 * * * * ?")
   public void recurringRun() {
     recurringExecuted.set(true);

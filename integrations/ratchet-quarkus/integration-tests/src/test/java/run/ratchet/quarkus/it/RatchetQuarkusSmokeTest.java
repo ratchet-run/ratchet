@@ -17,26 +17,33 @@ package run.ratchet.quarkus.it;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.enterprise.inject.spi.CDI;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import run.ratchet.ri.cdi.internal.RatchetAutoStart;
 
 /**
  * Proves the ratchet-quarkus extension works end to end against a real Quarkus boot backed by a
  * self-managed profile-selected database container (standalone Testcontainers, see {@link
  * RatchetDatabaseTestResource}): a method-reference job submitted at runtime executes, a
- * {@code @Recurring} job registered via the deferred-start path (RatchetRuntimeStart ->
- * RecurringJobProcessor.onRuntimeStart) actually fires, and Ratchet's named persistence unit
+ * {@code @Recurring} job fires after Quarkus starts Ratchet, and Ratchet's named persistence unit
  * coexists with the application's own default unit on the same datasource.
  */
 @QuarkusTest
 @QuarkusTestResource(RatchetDatabaseTestResource.class)
 class RatchetQuarkusSmokeTest extends NativeSubmitterContract {
+
+  @Test
+  void quarkusExcludesTheCdiStartupObserver() {
+    assertTrue(CDI.current().select(RatchetAutoStart.class).isUnsatisfied());
+  }
 
   @Test
   void methodReferenceJobExecutesOnQuarkus() {
@@ -123,14 +130,8 @@ class RatchetQuarkusSmokeTest extends NativeSubmitterContract {
                     .equals("unmanaged-native"));
   }
 
-  /**
-   * Registration only happens via {@code RecurringJobProcessor.onRuntimeStart()}, which only fires
-   * because the extension's build step defers @Initialized(ApplicationScoped) auto-start and fires
-   * RatchetRuntimeStart from a Quarkus StartupEvent instead. The job actually executing (not just
-   * registering) proves that whole chain works on a live boot, not just in a unit test.
-   */
   @Test
-  void recurringJobRegisteredViaOnRuntimeStartExecutesOnQuarkus() {
+  void recurringJobExecutesAfterQuarkusStartup() {
     Awaitility.await()
         .atMost(60, TimeUnit.SECONDS)
         .pollInterval(Duration.ofMillis(250))

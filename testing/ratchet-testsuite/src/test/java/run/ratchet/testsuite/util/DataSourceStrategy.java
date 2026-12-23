@@ -39,8 +39,8 @@ public interface DataSourceStrategy {
    * Configures an EAR-level datasource for servers that reject {@code java:app}-scoped resources
    * declared inside a WAR submodule of an EAR, such as Payara and GlassFish.
    *
-   * <p>The default is a no-op because WildFly uses a server-level {@code -ds.xml} descriptor and
-   * Open Liberty uses a server configuration drop-in.
+   * <p>WildFly already has a server-level datasource. Open Liberty writes a server configuration
+   * drop-in even when the EAR has no web module.
    *
    * @param ear the enterprise archive to configure
    * @param config the database connection details

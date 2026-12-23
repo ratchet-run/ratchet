@@ -75,7 +75,7 @@ class DefaultRatchetLifecycleHookTest {
         new RecordingInstance<>(List.of(hookA, hookB));
 
     DefaultRatchetLifecycle lifecycle = newLifecycle(hookInstance);
-    lifecycle.onStartup(new Object());
+    lifecycle.start();
     lifecycle.onShutdown();
 
     verify(hookA).beforeStart();
@@ -108,7 +108,7 @@ class DefaultRatchetLifecycleHookTest {
     DefaultRatchetLifecycle lifecycle =
         newLifecycle(new RecordingInstance<>(List.of(zulu, lowPriority, alpha, highPriority)));
 
-    lifecycle.onStartup(new Object());
+    lifecycle.start();
 
     assertEquals(
         List.of(
@@ -156,7 +156,7 @@ class DefaultRatchetLifecycleHookTest {
             mock(ClusterCoordinator.class),
             new RecordingInstance<>(List.of(new SuccessfulHook(events))));
 
-    lifecycle.onStartup(new Object());
+    lifecycle.start();
 
     assertEquals(List.of("successful.beforeStart", "node.init", "successful.afterStart"), events);
   }
@@ -170,7 +170,7 @@ class DefaultRatchetLifecycleHookTest {
     DefaultRatchetLifecycle lifecycle =
         newLifecycle(new RecordingInstance<>(List.of(successful, failing)));
 
-    assertDoesNotThrow(() -> lifecycle.onStartup(new Object()));
+    assertDoesNotThrow(() -> lifecycle.start());
     lifecycle.onShutdown();
 
     assertEquals(
@@ -190,7 +190,7 @@ class DefaultRatchetLifecycleHookTest {
 
     DefaultRatchetLifecycle lifecycle = newLifecycle(new RecordingInstance<>(List.of(hook)));
 
-    lifecycle.onStartup(new Object());
+    lifecycle.start();
     assertDoesNotThrow(lifecycle::onShutdown);
 
     assertEquals(
@@ -204,7 +204,7 @@ class DefaultRatchetLifecycleHookTest {
     RecordingInstance<SchedulerLifecycleHook> hookInstance = new RecordingInstance<>(List.of(hook));
 
     DefaultRatchetLifecycle lifecycle = newLifecycle(hookInstance);
-    lifecycle.onStartup(new Object());
+    lifecycle.start();
     lifecycle.onShutdown();
     lifecycle.onShutdown();
 
@@ -217,6 +217,7 @@ class DefaultRatchetLifecycleHookTest {
   void onShutdown_withNullInstance_doesNotThrow() {
     // Non-CDI construction path — no Instance available; destroyHooks must be a safe no-op.
     DefaultRatchetLifecycle lifecycle = newLifecycleNoCdi();
+    lifecycle.start();
     lifecycle.onShutdown();
     // No assertion needed: just verifying no NPE on null lifecycleHooks field.
   }
@@ -233,7 +234,7 @@ class DefaultRatchetLifecycleHookTest {
 
     DefaultRatchetLifecycle lifecycle = newLifecycle(new RecordingInstance<>(List.of(hook)));
 
-    assertThrows(SchemaInitializationException.class, () -> lifecycle.onStartup(new Object()));
+    assertThrows(SchemaInitializationException.class, () -> lifecycle.start());
   }
 
   @Test
@@ -267,12 +268,12 @@ class DefaultRatchetLifecycleHookTest {
             new RecordingInstance<>(
                 List.of(afterStartFailure, beforeStopFailure, afterStopFailure)));
 
-    assertDoesNotThrow(() -> lifecycle.onStartup(new Object()));
+    assertDoesNotThrow(() -> lifecycle.start());
     assertDoesNotThrow(lifecycle::onShutdown);
   }
 
   @Test
-  void onStartup_whenScheduledExecutorUnavailable_degradesScheduledServicesAndContinues() {
+  void start_whenScheduledExecutorUnavailable_degradesScheduledServicesAndContinues() {
     NodeLiveness liveness = mock(NodeLiveness.class);
     Poller poller = mock(Poller.class);
     RecurringScheduler recurringScheduler = mock(RecurringScheduler.class);
@@ -308,7 +309,7 @@ class DefaultRatchetLifecycleHookTest {
             mock(ClusterCoordinator.class),
             new RecordingInstance<>(List.of(new SuccessfulHook(events))));
 
-    assertDoesNotThrow(() -> lifecycle.onStartup(new Object()));
+    assertDoesNotThrow(() -> lifecycle.start());
 
     assertEquals(List.of("successful.beforeStart", "successful.afterStart"), events);
     verify(provider).getScheduledExecutor();
@@ -329,7 +330,11 @@ class DefaultRatchetLifecycleHookTest {
         jobExecutionCoordinator);
   }
 
-  private DefaultRatchetLifecycle newLifecycle(Instance<SchedulerLifecycleHook> hooks) {
+  static DefaultRatchetLifecycle withHooks(SchedulerLifecycleHook... hooks) {
+    return newLifecycle(new RecordingInstance<>(List.of(hooks)));
+  }
+
+  private static DefaultRatchetLifecycle newLifecycle(Instance<SchedulerLifecycleHook> hooks) {
     return new DefaultRatchetLifecycle(
         mock(Poller.class),
         mock(RecurringScheduler.class),
@@ -372,13 +377,13 @@ class DefaultRatchetLifecycleHookTest {
         mock(ClusterCoordinator.class));
   }
 
-  private ExecutorProvider executorProviderWithScheduler() {
+  private static ExecutorProvider executorProviderWithScheduler() {
     ExecutorProvider provider = mock(ExecutorProvider.class);
     when(provider.getScheduledExecutor()).thenReturn(mock(ScheduledExecutorService.class));
     return provider;
   }
 
-  private RatchetOptions quietOptions() {
+  private static RatchetOptions quietOptions() {
     return RatchetOptions.builder()
         .node(node -> node.orphanScanIntervalSeconds(1L))
         .maintenance(

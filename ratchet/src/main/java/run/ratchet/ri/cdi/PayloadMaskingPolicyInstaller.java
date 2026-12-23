@@ -17,8 +17,6 @@ package run.ratchet.ri.cdi;
 
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.context.Initialized;
-import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import run.ratchet.spi.PayloadMaskingPolicy;
@@ -58,8 +56,16 @@ public class PayloadMaskingPolicyInstaller {
     this.policy = policy;
   }
 
-  void onStartup(@Observes @Initialized(ApplicationScoped.class) Object event) {
-    if (policy != null && policy.isResolvable()) {
+  private boolean hasPolicy() {
+    return policy != null && policy.isResolvable();
+  }
+
+  public Class<?> beanClass() {
+    return hasPolicy() ? policy.getHandle().getBean().getBeanClass() : null;
+  }
+
+  public void install() {
+    if (hasPolicy()) {
       if (runtimeInstallation == null) PayloadMaskingPolicyHolder.set(policy.get());
       else {
         // Borrow the installation; CdiRuntimeContextInstallation owns its shutdown.

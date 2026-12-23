@@ -334,7 +334,7 @@ class RecurringNodesTest {
               Function.identity());
       var executors = mock(ExecutorProvider.class);
       when(executors.getScheduledExecutor()).thenReturn(threads);
-      RecurringJobProcessorDeferredStartTest.inject(processor, "executorProvider", executors);
+      RecurringJobProcessorRegistrationTest.inject(processor, "executorProvider", executors);
       scheduler =
           new DefaultRecurringScheduler(
               shared.store,
@@ -354,7 +354,8 @@ class RecurringNodesTest {
     }
 
     void start() {
-      processor.onRuntimeStart(new RatchetRuntimeStart());
+      processor.startRegistration();
+      time.runWaitingTasks();
       scheduler.init(threads);
     }
   }

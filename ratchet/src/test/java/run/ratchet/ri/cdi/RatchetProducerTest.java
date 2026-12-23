@@ -50,7 +50,8 @@ class RatchetProducerTest {
     doReturn(Dependent.class).when(bean).getScope();
 
     RatchetProducer producer = new RatchetProducer();
-    producer.registerPayloadSerializer(new Object(), serializers);
+    producer.payloadSerializers = serializers;
+    producer.registerPayloadSerializer();
 
     assertSame(serializer, PayloadSerializerHolder.get());
 

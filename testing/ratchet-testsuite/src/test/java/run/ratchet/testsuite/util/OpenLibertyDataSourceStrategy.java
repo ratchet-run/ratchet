@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import org.jboss.shrinkwrap.api.spec.EnterpriseArchive;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
 import org.jboss.shrinkwrap.resolver.api.maven.Maven;
 import run.ratchet.testsuite.infra.JdbcDatabaseConfig;
@@ -40,6 +41,15 @@ public class OpenLibertyDataSourceStrategy implements DataSourceStrategy {
 
   @Override
   public void configureArchive(WebArchive archive, JdbcDatabaseConfig config) {
+    configureServer(config);
+  }
+
+  @Override
+  public void configureEnterpriseArchive(EnterpriseArchive ear, JdbcDatabaseConfig config) {
+    configureServer(config);
+  }
+
+  private static void configureServer(JdbcDatabaseConfig config) {
     Path serverConfigDir = serverConfigDir();
     Path jdbcDir = serverConfigDir.resolve("jdbc").resolve(config.dbType());
     Path configDropinsDir = serverConfigDir.resolve("configDropins").resolve("defaults");
