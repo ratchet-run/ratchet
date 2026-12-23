@@ -32,7 +32,9 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -57,7 +59,7 @@ class PlannedTaskTest {
   private final ScheduledFuture<?> handle = mock(ScheduledFuture.class);
 
   private <V> PlannedTask<V> plan(Callable<V> command, long period, boolean fixedRate) {
-    var task = new PlannedTask<>(command, open, period, fixedRate, System::nanoTime);
+    var task = new PlannedTask<>(command, open, period, fixedRate, System::nanoTime, ignored -> {});
     open.add(task);
     doReturn(handle)
         .when(server)
@@ -160,7 +162,8 @@ class PlannedTaskTest {
     // A nanosecond clock may overflow during a wait.
     var now = new AtomicLong(Long.MAX_VALUE);
     var runs = new AtomicInteger();
-    var task = new PlannedTask<>(runs::incrementAndGet, open, period, fixedRate, now::get);
+    var task =
+        new PlannedTask<>(runs::incrementAndGet, open, period, fixedRate, now::get, ignored -> {});
     var waits = new ArrayList<Long>();
     Answer<?> rememberWaits =
         call -> {
@@ -196,7 +199,9 @@ class PlannedTaskTest {
     long period = DAYS.toNanos(1);
     var now = new AtomicLong();
     var runs = new ArrayList<Long>();
-    var task = new PlannedTask<>(() -> runs.add(now.get()), open, period, fixedRate, now::get);
+    var task =
+        new PlannedTask<>(
+            () -> runs.add(now.get()), open, period, fixedRate, now::get, ignored -> {});
     task.start(server, delay);
     for (; runs.size() < 3; now.addAndGet(PlannedTask.LONGEST_WAIT)) {
       assertTrue(now.get() <= delay + 2 * period, "the task no longer runs");
@@ -207,6 +212,30 @@ class PlannedTaskTest {
 
   private static long wholeMillis(long nanos) {
     return nanos - nanos % MILLISECONDS.toNanos(1);
+  }
+
+  @Test
+  void earlyCallResetsTheSilenceWindowAndCancelFailureDoesNotBlockRecovery() {
+    var now = new AtomicLong();
+    var task = new PlannedTask<>(() -> 1, open, SECONDS.toNanos(2), false, now::get, ignored -> {});
+    var replacement = mock(ScheduledFuture.class);
+    doReturn(handle, replacement)
+        .when(server)
+        .scheduleWithFixedDelay(eq(task), anyLong(), anyLong(), eq(NANOSECONDS));
+    when(handle.cancel(false)).thenThrow(new IllegalStateException("server refused cancellation"));
+    task.start(server, SECONDS.toNanos(30));
+    now.set(SECONDS.toNanos(2));
+    task.run();
+    now.set(SECONDS.toNanos(22));
+    task.rearmIfSilent(server, now.get());
+    verify(handle, never()).cancel(false);
+    now.addAndGet(SECONDS.toNanos(1));
+    task.rearmIfSilent(server, now.get());
+    verify(handle).cancel(false);
+    verify(server)
+        .scheduleWithFixedDelay(task, SECONDS.toNanos(1), SECONDS.toNanos(2), NANOSECONDS);
+    task.cancel(false);
+    verify(replacement).cancel(false);
   }
 
   @Test
