@@ -37,7 +37,8 @@ import run.ratchet.testsuite.util.RatchetArchiveBuilder;
 
 /**
  * Checks the session that the server's pool gives the store on MariaDB: the driver, the isolation
- * level and snapshot isolation.
+ * level and snapshot isolation. MariaDB turns snapshot isolation on by default from 11.6.2, so the
+ * test expects it on from that version and accepts any value before it.
  *
  * <p>The GlassFish and Payara pools read {@code ratchet.mysql.test.driver} and {@code
  * ratchet.mysql.test.isolation}. The WildFly datasource ignores them, but its settings equal the
@@ -92,19 +93,33 @@ class MariadbPoolIT extends BaseRatchetIT {
     try (var in = Thread.currentThread().getContextClassLoader().getResourceAsStream(RESOURCE)) {
       pool.load(in);
     }
+    // MariaDB before 11.1 names the isolation variable tx_isolation, and older servers have no
+    // snapshot isolation variable. Read both by name so that every version answers.
     String sql =
-        "SELECT VERSION(), @@SESSION.transaction_isolation, @@SESSION.innodb_snapshot_isolation";
+        """
+        SELECT VERSION(),
+          (SELECT VARIABLE_VALUE FROM information_schema.SESSION_VARIABLES
+           WHERE VARIABLE_NAME IN ('TRANSACTION_ISOLATION', 'TX_ISOLATION') LIMIT 1),
+          (SELECT VARIABLE_VALUE FROM information_schema.SESSION_VARIABLES
+           WHERE VARIABLE_NAME = 'INNODB_SNAPSHOT_ISOLATION')
+        """;
     Object[] row =
         (Object[])
             transactions.call(
                 () -> entityManagers.getEntityManager().createNativeQuery(sql).getSingleResult());
+    String version = row[0].toString();
+    boolean snapshotByDefault =
+        Runtime.Version.parse(version.split("-", 2)[0]).compareTo(Runtime.Version.parse("11.6.2"))
+            >= 0;
     DataSource datasource = InitialContext.doLookup(pool.getProperty("datasource"));
     try (var connection = datasource.getConnection()) {
       String driver = connection.getMetaData().getDriverName();
       assertAll(
-          () -> assertTrue(row[0].toString().contains("MariaDB"), "version " + row[0]),
+          () -> assertTrue(version.contains("MariaDB"), "version " + version),
           () -> assertEquals(pool.getProperty("isolation"), row[1], "level " + row[1]),
-          () -> assertEquals(1, ((Number) row[2]).intValue(), "snapshot " + row[2]),
+          () -> {
+            if (snapshotByDefault) assertEquals("ON", row[2], "snapshot on " + version);
+          },
           () -> assertEquals(pool.getProperty("driver"), driver, "driver " + driver));
     }
   }
