@@ -130,7 +130,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
           FROM scheduler_job c
           WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
-              WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
+              WHERE r.owner_job_id = c.job_id AND r.owner_table = 'QUEUE' AND r.held_until IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch b WHERE b.batch_id = c.depends_on
               AND b.completion_processed = 0 AND b.reducer IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
@@ -162,7 +162,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
           SELECT COUNT(*) FROM scheduler_job c
           WHERE c.terminal_status IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
-              WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
+              WHERE r.owner_job_id = c.job_id AND r.owner_table = 'QUEUE' AND r.held_until IS NOT NULL)
             AND c.terminated_at %s ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch b WHERE b.batch_id = c.depends_on
               AND b.completion_processed = 0 AND b.reducer IS NOT NULL)

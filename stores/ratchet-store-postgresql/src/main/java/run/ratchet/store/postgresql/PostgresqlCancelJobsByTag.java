@@ -135,7 +135,7 @@ final class PostgresqlCancelJobsByTag {
 
     // language=PostgreSQL
     String reservationsSql =
-        "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN (%s)"
+        "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN (%s) AND owner_table = 'QUEUE'"
             .formatted(placeholders);
     bindIds(reservationsSql, ids).executeUpdate();
     return cancelled;

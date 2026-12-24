@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.mysql;
 
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_RECURRING;
+
 import jakarta.persistence.Query;
 import java.util.Collections;
 import java.util.HashSet;
@@ -204,7 +206,7 @@ final class MysqlRecurringJobOperations extends SqlRecurringJobOperations {
     archiveQ.executeUpdate();
 
     // 2. Delete bkres rows owned by these recurring masters.
-    reservations.deleteReservationsByOwners(ids);
+    reservations.deleteReservationsByOwners(ids, OWNER_TABLE_RECURRING);
 
     // 3. Delete recurring-master tag rows. scheduler_job_tag.job_id is polymorphic since
     // fk_job_tag_job was dropped; the SQL FK no longer cascades, so cancel must explicitly drop

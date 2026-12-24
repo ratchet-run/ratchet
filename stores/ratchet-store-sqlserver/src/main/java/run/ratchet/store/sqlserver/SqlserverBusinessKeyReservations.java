@@ -125,9 +125,9 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
   }
 
   @Override
-  public int deleteReservationByOwner(UUID ownerJobId) {
+  public int deleteReservationByOwner(UUID ownerJobId, String ownerTable) {
     try {
-      return super.deleteReservationByOwner(ownerJobId);
+      return super.deleteReservationByOwner(ownerJobId, ownerTable);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete business key reservation", e);
     }
@@ -135,7 +135,7 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
 
   void syncForJob(JobEntity job) {
     try {
-      deleteReservationByOwner(job.getId());
+      deleteReservationByOwner(job.getId(), ownerTableFor(job.getJobType()));
       JobStatus status = StatusClassifier.effectiveStatus(job.getStatus());
       if (StatusClassifier.isLiveStatus(status) && job.getBusinessKey() != null) {
         insertReservation(job.getBusinessKey(), job.getId(), ownerTableFor(job.getJobType()));
@@ -154,7 +154,7 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
    */
   void syncForJob(UUID ownerJobId, JobStatus status) {
     try {
-      deleteReservationByOwner(ownerJobId);
+      deleteReservationByOwner(ownerJobId, OWNER_TABLE_QUEUE);
       if (!StatusClassifier.isLiveStatus(status)) {
         return;
       }
@@ -179,9 +179,9 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
   }
 
   @Override
-  protected void deleteReservationsByOwnersChunk(List<UUID> ownerJobIds) {
+  protected void deleteReservationsByOwnersChunk(List<UUID> ownerJobIds, String ownerTable) {
     try {
-      super.deleteReservationsByOwnersChunk(ownerJobIds);
+      super.deleteReservationsByOwnersChunk(ownerJobIds, ownerTable);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete business key reservations", e);
     }
@@ -190,11 +190,11 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
   @Override
   protected String lockHoldsSql(String placeholders, String predicate) {
     return """
-        SELECT r.business_key, r.owner_job_id, r.held_claim_seq FROM scheduler_business_key_reservation r
-            WITH (UPDLOCK, ROWLOCK, READPAST, FORCESEEK,
-                  INDEX(pk_scheduler_business_key_reservation))
-        WHERE r.business_key IN (%s) AND %s
-        """
+    SELECT r.business_key, r.owner_job_id, r.held_claim_seq FROM scheduler_business_key_reservation r
+        WITH (UPDLOCK, ROWLOCK, READPAST, FORCESEEK,
+              INDEX(pk_scheduler_business_key_reservation))
+    WHERE r.business_key IN (%s) AND %s
+    """
         .formatted(placeholders, predicate);
   }
 
@@ -202,16 +202,17 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
   @Override
   protected String deleteOwnersSql(String placeholders) {
     return """
-        DELETE r
-        FROM scheduler_business_key_reservation r WITH (ROWLOCK, FORCESEEK, INDEX(idx_bk_owner))
-        WHERE r.owner_job_id IN (%s)
-        """
+    DELETE r
+    FROM scheduler_business_key_reservation r WITH (ROWLOCK, FORCESEEK, INDEX(idx_bk_owner))
+    WHERE r.owner_job_id IN (%s) AND r.owner_table = ?
+    """
         .formatted(placeholders);
   }
 
   @Override
   protected String deleteSingleHoldSql() {
-    return DELETE_HOLD_BY_KEY + " AND r.owner_job_id = ? AND r.held_claim_seq = ?";
+    return DELETE_HOLD_BY_KEY
+        + " AND r.owner_job_id = ? AND r.owner_table = 'QUEUE' AND r.held_claim_seq = ?";
   }
 
   @Override
@@ -226,6 +227,6 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
 
   @Override
   protected String expiryLockPredicate(HoldExpiry expiry) {
-    return "r.held_until IS NOT NULL AND r." + expiry.comparison();
+    return "r.owner_table = 'QUEUE' AND r.held_until IS NOT NULL AND r." + expiry.comparison();
   }
 }

@@ -99,9 +99,9 @@ final class PostgresqlBusinessKeyReservations extends SqlBusinessKeyReservations
   }
 
   @Override
-  public int deleteReservationByOwner(UUID ownerJobId) {
+  public int deleteReservationByOwner(UUID ownerJobId, String ownerTable) {
     try {
-      return super.deleteReservationByOwner(ownerJobId);
+      return super.deleteReservationByOwner(ownerJobId, ownerTable);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete business key reservation", e);
     }
@@ -109,7 +109,7 @@ final class PostgresqlBusinessKeyReservations extends SqlBusinessKeyReservations
 
   void syncForJob(JobEntity job) {
     try {
-      deleteReservationByOwner(job.getId());
+      deleteReservationByOwner(job.getId(), ownerTableFor(job.getJobType()));
       JobStatus status = StatusClassifier.effectiveStatus(job.getStatus());
       if (StatusClassifier.isLiveStatus(status) && job.getBusinessKey() != null) {
         insertReservation(job.getBusinessKey(), job.getId(), ownerTableFor(job.getJobType()));
@@ -128,7 +128,7 @@ final class PostgresqlBusinessKeyReservations extends SqlBusinessKeyReservations
    */
   void syncForJob(UUID ownerJobId, JobStatus status) {
     try {
-      deleteReservationByOwner(ownerJobId);
+      deleteReservationByOwner(ownerJobId, OWNER_TABLE_QUEUE);
       if (!StatusClassifier.isLiveStatus(status)) {
         return;
       }
@@ -151,9 +151,9 @@ final class PostgresqlBusinessKeyReservations extends SqlBusinessKeyReservations
   }
 
   @Override
-  protected void deleteReservationsByOwnersChunk(List<UUID> ownerJobIds) {
+  protected void deleteReservationsByOwnersChunk(List<UUID> ownerJobIds, String ownerTable) {
     try {
-      super.deleteReservationsByOwnersChunk(ownerJobIds);
+      super.deleteReservationsByOwnersChunk(ownerJobIds, ownerTable);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete business key reservations", e);
     }

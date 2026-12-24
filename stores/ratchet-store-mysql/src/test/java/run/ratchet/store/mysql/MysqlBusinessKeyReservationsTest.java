@@ -24,6 +24,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -118,7 +119,7 @@ class MysqlBusinessKeyReservationsTest {
     MysqlBusinessKeyReservations reservations =
         new MysqlBusinessKeyReservations(new MysqlStoreContext(em, null));
 
-    reservations.deleteReservationsByOwners(List.of());
+    reservations.deleteReservationsByOwners(List.of(), OWNER_TABLE_QUEUE);
 
     assertEquals(0, nativeQueries.get());
   }
@@ -162,12 +163,15 @@ class MysqlBusinessKeyReservationsTest {
     MysqlBusinessKeyReservations reservations =
         new MysqlBusinessKeyReservations(new MysqlStoreContext(em, null));
 
-    reservations.deleteReservationsByOwners(List.of(first, second));
+    reservations.deleteReservationsByOwners(List.of(first, second), OWNER_TABLE_QUEUE);
 
     assertEquals(
-        "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN (?,?)", sql.get(0));
+        "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN (?,?) AND owner_table"
+            + " = ?",
+        sql.get(0));
     assertArrayEquals(UuidByteArrayConverter.toBytes(first), (byte[]) boundValues.get(0));
     assertArrayEquals(UuidByteArrayConverter.toBytes(second), (byte[]) boundValues.get(1));
+    assertEquals("QUEUE", boundValues.get(2));
     assertEquals(1, executeUpdates.get());
   }
 

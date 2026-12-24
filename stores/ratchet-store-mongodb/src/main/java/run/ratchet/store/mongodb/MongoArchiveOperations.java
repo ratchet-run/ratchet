@@ -44,6 +44,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.UPDATED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.VALUE;
 import static run.ratchet.store.mongodb.MongoFieldNames.VERSION;
 import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.model.Projections;
@@ -157,7 +158,7 @@ final class MongoArchiveOperations implements ArchiveStore {
                         + deleted.getDeletedCount()
                         + "; rolling back");
               }
-              reservations.releaseByOwners(session, ids);
+              reservations.releaseByOwners(session, ids, OWNER_TABLE_QUEUE);
               ctx.deleteCompletionReceipts(session, ids);
               deleteExtensionData(session, ids);
             }

@@ -20,6 +20,7 @@ import static com.mongodb.client.model.Updates.*;
 import static run.ratchet.store.mongodb.MongoFieldNames.*;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
@@ -124,7 +125,7 @@ final class MongoCompletionOperations {
                   .append(CLAIM_SEQ, plan.expectedClaimSeq())
                   .append(TERMINAL_STATUS, plan.terminalStatus().name()));
     }
-    reservations.releaseByOwner(session, plan.jobId());
+    reservations.releaseByOwner(session, plan.jobId(), OWNER_TABLE_QUEUE);
 
     if (plan.completedBatch() != null) {
       var guard = plan.completedBatch();
@@ -206,7 +207,8 @@ final class MongoCompletionOperations {
       requireCurrent(changed, "dependent transition");
       MongoExecutionAuditOperations.acceptCancel(
           ctx, session, dep.jobId(), dependencyCancelClaim, DocumentMapper.toDate(now));
-      if (dep.status() == JobStatus.CANCELED) reservations.releaseByOwner(session, dep.jobId());
+      if (dep.status() == JobStatus.CANCELED)
+        reservations.releaseByOwner(session, dep.jobId(), OWNER_TABLE_QUEUE);
     }
 
     BatchProgress progress = null;
