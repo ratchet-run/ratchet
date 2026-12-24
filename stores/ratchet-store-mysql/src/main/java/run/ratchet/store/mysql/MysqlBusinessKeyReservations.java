@@ -17,7 +17,9 @@ package run.ratchet.store.mysql;
 
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
+import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.KeyRule;
 import run.ratchet.store.entity.JobEntity;
@@ -120,6 +122,43 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
     FOR UPDATE SKIP LOCKED
     """
         .formatted(placeholders, predicate);
+  }
+
+  // Delete and archive lock the job row before they lock its hold through the owner index. The
+  // release locks the job row first too, so it waits for them before it locks the hold.
+  private static final Optional<String> RELEASE_JOB_LOCK_SQL =
+      Optional.of(
+          """
+          SELECT 1 FROM scheduler_job FORCE INDEX (PRIMARY) WHERE job_id = ? LOCK IN SHARE MODE
+          """);
+
+  @Override
+  protected Optional<String> releaseJobLockSql() {
+    return RELEASE_JOB_LOCK_SQL;
+  }
+
+  // InnoDB lets an insert reuse a deleted row that purge has not removed yet. The insert locks
+  // that row shared, then exclusive, and an exclusive request queued between the two deadlocks
+  // with it. The release read the hold without locks, so another transaction may have deleted it
+  // since. The first read locks the row exclusive but skips it when it is locked, so it never
+  // queues. A locked row is read again under a shared lock, which waits for an exclusive holder
+  // but not for the insert's shared lock. The release deletes only a row that is still its hold.
+  private static final List<String> RELEASE_LOCK_SQL =
+      List.of(releaseLockRead("FOR UPDATE SKIP LOCKED"), releaseLockRead("LOCK IN SHARE MODE"));
+
+  private static String releaseLockRead(String lock) {
+    return """
+    SELECT 1 FROM scheduler_business_key_reservation FORCE INDEX (PRIMARY)
+    WHERE business_key = ? AND owner_job_id = ? AND held_claim_seq = ?
+      AND held_until IS NOT NULL
+    %s
+    """
+        .formatted(lock);
+  }
+
+  @Override
+  protected List<String> releaseLockSql() {
+    return RELEASE_LOCK_SQL;
   }
 
   // The delete must seek the primary key too. A scan of the expiry index locks each hold it
