@@ -123,6 +123,9 @@ You should see these scheduler tables plus `ratchet_schema_version`:
 
 #### Payara / GlassFish
 
+Copy the JDBC driver to `glassfish/domains/domain1/lib` and restart the domain. A server-level pool
+cannot use a driver that is only inside the application. Then create the pool and its resource:
+
 ```bash
 # asadmin
 create-jdbc-connection-pool \
@@ -131,8 +134,10 @@ create-jdbc-connection-pool \
     --property=serverName=localhost:portNumber=5432:databaseName=ratchet:user=ratchet:password=your-secure-password:stringType=unspecified \
     RatchetPool
 
-create-jdbc-resource --connectionpoolid=RatchetPool java:/RatchetDS
+create-jdbc-resource --connectionpoolid=RatchetPool jdbc/RatchetDS
 ```
+
+Use `jdbc/RatchetDS` as the `<jta-data-source>` in `persistence.xml`.
 
 Open Liberty, Payara and GlassFish use EclipseLink, which needs `stringtype=unspecified` on
 PostgreSQL. See the [PostgreSQL guide](/deployment/postgresql#connection-string).
