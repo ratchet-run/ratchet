@@ -84,8 +84,8 @@ instead. See [Failure behavior](#failure-behavior) below.
 
 ## What is protected, and what is not
 
-Encryption covers three surfaces: the **parameter values** of a job, its **result**, and its
-per-job **state** in stores that advertise `JobStateStore`.
+Encryption covers job **parameter values**, **results** and the **message** and **context
+data** of saved log lines. Stores that advertise `JobStateStore` also encrypt per-job **state**.
 Everything else stays readable so the scheduler keeps working. Be explicit with your
 compliance reviewers about this boundary.
 
@@ -187,6 +187,16 @@ old key. Keep a retired key resolvable until every row written under it has been
 or deleted. A reference to a key the provider has permanently forgotten is poison data that
 no read can recover. A finished job in that state is still archived and purged on schedule,
 because [archiving](../concepts/job-lifecycle.md#archival) does not decrypt the payload.
+
+Check saved log lines separately before retiring a key. The message and context can use
+different keys. Check every retained line, including lines for finished jobs. Bind the
+retiring key id to both parameters. Any match means the key is still needed.
+
+```sql
+SELECT log_id FROM scheduler_job_log WHERE message_key_id = ? OR mdc_key_id = ?
+```
+
+On MongoDB check the same fields with `$or` in `scheduler_job_log`. Both fields are indexed.
 
 A recurring schedule is such a row too. It keeps the key it was written with until its definition
 changes, so a schedule that has run unchanged for years still needs its first key. Changing the

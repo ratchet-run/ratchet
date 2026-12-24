@@ -28,9 +28,8 @@ import run.ratchet.api.Incubating;
  * delegates the transform to a remote service works from the {@link #keyId()} alone.
  *
  * <p>The framework writes {@link #keyId()} into the persisted envelope so a stored value can be
- * decrypted later under the same key, and into the indexed {@code encryption_key_id} column so the
- * key-rotation drain check is a single indexed query. The key id is not secret; projecting it leaks
- * nothing.
+ * decrypted later under the same key. Indexed key columns help locate references during rotation.
+ * Saved log messages and context each have their own key column. See {@link KeyProvider}.
  *
  * <p><b>Thread-safety:</b> implementations MUST be immutable or otherwise thread-safe. A single
  * resolved key is shared across concurrent encrypt and decrypt operations.
@@ -41,9 +40,9 @@ public interface EncryptionKey {
   /**
    * Returns the stable, opaque identifier for this key.
    *
-   * <p>The identifier is recorded in the persisted envelope and the {@code encryption_key_id}
-   * column, and is the argument later passed to {@link KeyProvider#keyById(String)} to resolve the
-   * same key on a read. It MUST be stable for the lifetime of the key and unique within a provider.
+   * <p>The identifier in the envelope is passed to {@link KeyProvider#keyById(String)} to resolve
+   * the same key on a read. It MUST be stable for the lifetime of the key and unique within a
+   * provider.
    *
    * @return the key identifier; never {@code null} or blank
    */

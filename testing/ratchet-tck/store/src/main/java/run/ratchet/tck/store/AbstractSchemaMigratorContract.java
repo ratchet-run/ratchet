@@ -18,6 +18,7 @@ package run.ratchet.tck.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -896,6 +897,57 @@ public abstract class AbstractSchemaMigratorContract {
     }
     assertEquals(1, migrator.migrate().appliedCount());
     assertEquals(0, migrator.migrate().appliedCount());
+  }
+
+  @Test
+  void logMigrationAcceptsOlderWritersAndCanRunAgain() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    String version = appliedVersion(migrator.migrate(), "job_log_encryption");
+    String level = dialect().id().equals("oracle") ? "\"level\"" : "level";
+    try (var connection = newJdbcConnection();
+        var parent =
+            connection.prepareStatement(
+                """
+         INSERT INTO scheduler_job (job_id, job_type, payload, idempotency_key, created_at)
+         VALUES (?, 'BATCH_PARENT', '{}', 'log-parent', CURRENT_TIMESTAMP)
+         """);
+        var log =
+            connection.prepareStatement(
+                """
+         INSERT INTO scheduler_job_log (log_id, job_id, ts, %s, message)
+         VALUES (?, ?, CURRENT_TIMESTAMP, 'INFO', 'plain')
+         """
+                    .formatted(level));
+        var pending =
+            connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
+      Object id = storedId(UUID.randomUUID());
+      parent.setObject(1, id);
+      parent.executeUpdate();
+      log.setObject(1, storedId(UUID.randomUUID()));
+      log.setObject(2, id);
+      log.executeUpdate();
+      pending.setString(1, version);
+      assertEquals(1, pending.executeUpdate());
+    }
+    assertEquals(1, migrator.migrate().appliedCount());
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery(
+                """
+          SELECT message, encrypted_message, message_key_id, encrypted_mdc, mdc_key_id
+          FROM scheduler_job_log
+          """)) {
+      assertTrue(rows.next());
+      assertEquals("plain", rows.getString(1));
+      assertFalse(rows.getBoolean(2));
+      assertFalse(rows.wasNull());
+      assertNull(rows.getString(3));
+      assertFalse(rows.getBoolean(4));
+      assertFalse(rows.wasNull());
+      assertNull(rows.getString(5));
+    }
   }
 
   /** Stores number their migrations independently, so tests find a script by its name. */

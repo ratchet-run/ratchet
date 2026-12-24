@@ -22,6 +22,7 @@ import static run.ratchet.store.spi.ResourcePermitStore.AcquireResult.ACQUIRED;
 
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -46,7 +47,8 @@ public abstract class AbstractSqlMaintenanceCutoffTest {
     var job = fixture().store().create(fixture().newPendingJob());
     Instant stored = Instant.parse("2024-02-03T04:05:06.999999Z");
     var audit = fixture().auditStore();
-    audit.appendLog(new JobLogEntity(job.getId(), stored, JobLogEntity.LogLevel.INFO, "cutoff"));
+    audit.appendLogs(
+        List.of(new JobLogEntity(job.getId(), stored, JobLogEntity.LogLevel.INFO, "cutoff")));
     int expected = offsetNanos > 0 ? 1 : 0;
     assertEquals(expected, audit.purgeLogsOlderThan(stored.plusNanos(offsetNanos)));
     assertEquals(1 - expected, audit.purgeLogsOlderThan(stored.plusSeconds(1)));

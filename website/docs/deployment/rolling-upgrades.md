@@ -128,6 +128,17 @@ The check does not protect you in the cases below. Keep old nodes stopped yourse
 - the old node runs Ratchet 0.6.1 or earlier, unless it is on Spring Boot or Micronaut with
   `ratchet.schema.auto-migrate=false`
 
+## Saved log encryption
+
+Apply MySQL V035, PostgreSQL V029, Oracle V031 or SQL Server V032 before starting
+workers that use the new log columns. MySQL widens the message to `LONGTEXT`.
+Each value has its own encryption flag and indexed key id. The flags default to
+false and the ids default to null. Existing rows stay readable and running older
+workers can omit the columns. MongoDB treats missing flags as false.
+
+On MongoDB, upgrade every node to 0.7.1 before turning on saved logs. An older node
+that deletes or archives a job leaves its lines in the store until the next log purge.
+
 ## Upgrade from 0.7.0 to 0.7.1
 
 Run the migration for your SQL store before starting a 0.7.1 worker. MySQL V034,

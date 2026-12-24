@@ -41,6 +41,7 @@ import run.ratchet.api.RecurringOverlapPolicy;
 import run.ratchet.api.WorkflowCondition;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.JobPayloadConverter;
+import run.ratchet.store.converter.JsonMapColumns;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.JobClaimDto;
@@ -699,20 +700,29 @@ public final class DocumentMapper {
     doc.append("ts", toDate(logEntry.getTs()));
     doc.append("level", enumName(logEntry.getLevel()));
     doc.append("message", logEntry.getMessage());
-    doc.append("mdc", mapToDocument(logEntry.getMdc()));
+    doc.append(
+        "mdc",
+        logEntry.isEncryptedMdc() ? logEntry.getMdcJson() : mapToDocument(logEntry.getMdc()));
+    doc.append("encrypted_message", logEntry.isEncryptedMessage());
+    doc.append("message_key_id", logEntry.getMessageKeyId());
+    doc.append("encrypted_mdc", logEntry.isEncryptedMdc());
+    doc.append("mdc_key_id", logEntry.getMdcKeyId());
     return doc;
   }
 
   public static JobLogEntity toJobLogEntity(Document doc) {
-    JobLogEntity logEntry =
-        new JobLogEntity(
-            doc.get("job_id", UUID.class),
-            toInstant(doc.getDate("ts")),
-            requiredEnumValue(doc, "level", JobLogEntity.LogLevel.class),
-            doc.getString("message"),
-            documentToMap(doc.get("mdc", Document.class)));
-    logEntry.setId(doc.get("_id", UUID.class));
-    return logEntry;
+    boolean encryptedMdc = doc.getBoolean("encrypted_mdc", false);
+    return JobLogEntity.fromStorage(
+        doc.get("_id", UUID.class),
+        doc.get("job_id", UUID.class),
+        toInstant(doc.getDate("ts")),
+        requiredEnumValue(doc, "level", JobLogEntity.LogLevel.class),
+        doc.getString("message"),
+        encryptedMdc
+            ? doc.getString("mdc")
+            : JsonMapColumns.writeObjectMap(documentToMap(doc.get("mdc", Document.class))),
+        doc.getBoolean("encrypted_message", false),
+        encryptedMdc);
   }
 
   public static Document toDocument(ArchivedJobEntity a) {

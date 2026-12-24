@@ -24,16 +24,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobStatus;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RecordingEngine;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 
 /** Base contract tests for {@code JobAuditStore} (execution history and per-job logs). */
 public abstract class AbstractJobAuditStoreContract implements JobStoreContractFixture {
@@ -41,6 +50,7 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
   @BeforeEach
   @AfterEach
   void cleanupAuditFixture() {
+    EncryptionHolder.disable();
     cleanupStore();
   }
 
@@ -213,14 +223,14 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
   }
 
   @Test
-  void appendLog_persistsLogEntry() {
+  void appendLogs_persistsLogEntry() {
     var saved = persist(newPendingJob());
 
     JobLogEntity log =
         new JobLogEntity(
             saved.getId(), Instant.now(), JobLogEntity.LogLevel.INFO, "test log message");
 
-    assertDoesNotThrow(() -> auditStore().appendLog(log), "appendLog should not throw");
+    assertDoesNotThrow(() -> auditStore().appendLogs(List.of(log)), "appendLogs should not throw");
   }
 
   @Test
@@ -233,7 +243,7 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
             Instant.now().minusSeconds(3600),
             JobLogEntity.LogLevel.INFO,
             "old log message");
-    auditStore().appendLog(log);
+    auditStore().appendLogs(List.of(log));
 
     int purged = auditStore().purgeLogsOlderThan(Instant.now().minusSeconds(1800));
 
@@ -246,7 +256,7 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
 
     JobLogEntity recentLog =
         new JobLogEntity(saved.getId(), Instant.now(), JobLogEntity.LogLevel.INFO, "recent log");
-    auditStore().appendLog(recentLog);
+    auditStore().appendLogs(List.of(recentLog));
 
     int purged = auditStore().purgeLogsOlderThan(Instant.now().minusSeconds(3600));
 
@@ -261,14 +271,14 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
   }
 
   @Test
-  void appendLog_multipleEntries_allPersisted() {
+  void appendLogs_multipleEntries_allPersisted() {
     var saved = persist(newPendingJob());
     Instant oldTime = Instant.now().minusSeconds(7200);
 
     for (int i = 0; i < 3; i++) {
       JobLogEntity log =
           new JobLogEntity(saved.getId(), oldTime, JobLogEntity.LogLevel.INFO, "log entry " + i);
-      auditStore().appendLog(log);
+      auditStore().appendLogs(List.of(log));
     }
 
     int purged = auditStore().purgeLogsOlderThan(Instant.now().minusSeconds(3600));
@@ -277,19 +287,19 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
   }
 
   @Test
-  void appendLog_differentJobs_isolatedByJobId() {
+  void appendLogs_differentJobs_isolatedByJobId() {
     var jobA = persist(newPendingJob());
     var jobB = persist(newPendingJob());
     Instant oldTime = Instant.now().minusSeconds(7200);
 
     JobLogEntity logA =
         new JobLogEntity(jobA.getId(), oldTime, JobLogEntity.LogLevel.INFO, "log for job A");
-    auditStore().appendLog(logA);
+    auditStore().appendLogs(List.of(logA));
 
     JobLogEntity logB =
         new JobLogEntity(
             jobB.getId(), Instant.now(), JobLogEntity.LogLevel.INFO, "recent log for job B");
-    auditStore().appendLog(logB);
+    auditStore().appendLogs(List.of(logB));
 
     int purged = auditStore().purgeLogsOlderThan(Instant.now().minusSeconds(3600));
 
@@ -297,7 +307,7 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
   }
 
   @Test
-  void appendLog_withMdcMap_persistsContext() {
+  void appendLogs_withMdcMap_persistsContext() {
     var saved = persist(newPendingJob());
 
     JobLogEntity log =
@@ -309,19 +319,201 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
             Map.of("traceId", "abc-123", "spanId", "def-456"));
 
     assertDoesNotThrow(
-        () -> auditStore().appendLog(log), "appendLog with MDC map should not throw");
+        () -> auditStore().appendLogs(List.of(log)), "appendLogs with MDC map should not throw");
   }
 
   @Test
-  void appendLog_allLogLevels_persists() {
+  void appendLogs_allLogLevels_persists() {
     var saved = persist(newPendingJob());
 
     for (JobLogEntity.LogLevel level : JobLogEntity.LogLevel.values()) {
       JobLogEntity log =
           new JobLogEntity(saved.getId(), Instant.now(), level, "test " + level.name());
       assertDoesNotThrow(
-          () -> auditStore().appendLog(log), "appendLog should accept " + level.name() + " level");
+          () -> auditStore().appendLogs(List.of(log)),
+          "appendLogs should accept " + level.name() + " level");
     }
+  }
+
+  @Test
+  void groupSkipsMissingJobsAndPagesByTimestampThenUnsignedId() {
+    var audit = auditStore();
+    var a = persist(newPendingJob()).getId();
+    var b = persist(newPendingJob()).getId();
+    var time = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+    var low = line(a, time, "low");
+    low.setId(new UUID(1, -1));
+    var high = line(a, time, "high");
+    high.setId(new UUID(Long.MIN_VALUE, 0));
+    var early = line(a, time.minusSeconds(1), "early");
+    assertEquals(0, audit.appendLogs(List.of()));
+    assertEquals(
+        4,
+        audit.appendLogs(
+            List.of(
+                high, line(UUID.randomUUID(), time, "gone"), line(b, time, "other"), early, low)));
+    assertEquals(
+        List.of("early", "low", "high"),
+        audit.findLogsByJobId(a, 5, 0).stream().map(JobLogEntity::getMessage).toList());
+    assertEquals(low.getId(), audit.findLogsByJobId(a, 1, 1).get(0).getId());
+    assertTrue(audit.findLogsByJobId(a, 0, 0).isEmpty());
+    assertTrue(audit.findLogsByJobId(a, 1, 3).isEmpty());
+    assertTrue(audit.findLogsByJobId(UUID.randomUUID(), 1, 0).isEmpty());
+    assertEquals("other", audit.findLogsByJobId(b, 1, 0).get(0).getMessage());
+  }
+
+  @Test
+  void replayCountsSavedLinesAndAddsOnlyNewOnes() {
+    var audit = auditStore();
+    var id = persist(newPendingJob()).getId();
+    var now = Instant.now();
+    var a = line(id, now, "a");
+    var b = line(id, now.plusSeconds(1), "b");
+    var group = List.of(a, b);
+    assertEquals(2, audit.appendLogs(group));
+    assertEquals(2, audit.appendLogs(group));
+    assertEquals(2, audit.findLogsByJobId(id, 10, 0).size());
+    assertEquals(3, audit.appendLogs(List.of(b, line(id, now.plusSeconds(2), "c"), a)));
+    assertEquals(
+        List.of("a", "b", "c"),
+        audit.findLogsByJobId(id, 10, 0).stream().map(JobLogEntity::getMessage).toList());
+  }
+
+  @Test
+  void emptyMessageRoundTrips() {
+    var audit = auditStore();
+    var id = persist(newPendingJob()).getId();
+    assertEquals(
+        2,
+        audit.appendLogs(
+            List.of(line(id, Instant.now().minusSeconds(1), ""), line(id, Instant.now(), " "))));
+    assertEquals(
+        List.of("", " "),
+        audit.findLogsByJobId(id, 2, 0).stream().map(JobLogEntity::getMessage).toList());
+  }
+
+  protected static JobLogEntity line(UUID jobId, Instant time, String message) {
+    return new JobLogEntity(jobId, time, JobLogEntity.LogLevel.WARN, message);
+  }
+
+  @Test
+  void deletingJobsRemovesOnlyTheirLogs() {
+    var a = persist(newPendingJob()).getId();
+    var b = persist(newPendingJob()).getId();
+    var now = Instant.now();
+    assertEquals(2, auditStore().appendLogs(List.of(line(a, now, "a"), line(b, now, "b"))));
+    store().delete(a);
+    assertTrue(auditStore().findLogsByJobId(a, 1, 0).isEmpty());
+    assertEquals(1, auditStore().findLogsByJobId(b, 1, 0).size());
+    assertEquals(1, store().deleteJobsByIds(List.of(b)));
+    assertEquals(0, auditStore().appendLogs(List.of(line(a, now, "late"), line(b, now, "late"))));
+    assertEquals(0, auditStore().purgeLogsOlderThan(now.plusSeconds(10)));
+  }
+
+  @Test
+  void dlqCleanupDeletesSavedLines() {
+    var id = persist(newPendingJob()).getId();
+    var now = Instant.now();
+    assertEquals(1, auditStore().appendLogs(List.of(line(id, now, "failed"))));
+    assertTrue(store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.RUNNING, null));
+    assertTrue(store().markJobFailedTerminal(id, "failure", 1, null));
+    assertEquals(1, store().deleteDlqOlderThan(now.plusSeconds(60)));
+    assertEquals(0, auditStore().purgeLogsOlderThan(now.plusSeconds(60)));
+  }
+
+  @Test
+  void appendAcrossChunksSurvivesConcurrentBulkDelete() throws Exception {
+    var audit = auditStore();
+    var first = persist(newPendingJob()).getId();
+    var second = persist(newPendingJob()).getId();
+    var live = persist(newPendingJob()).getId();
+    var now = Instant.now();
+    var lines =
+        IntStream.range(0, 303)
+            .mapToObj(i -> line(List.of(second, live, first).get(i % 3), now, "line " + i))
+            .toList();
+    var start = new CyclicBarrier(2);
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      var append =
+          pool.submit(
+              () -> {
+                start.await(10, TimeUnit.SECONDS);
+                return audit.appendLogs(lines);
+              });
+      var delete =
+          pool.submit(
+              () -> {
+                start.await(10, TimeUnit.SECONDS);
+                return store().deleteJobsByIds(List.of(first, second));
+              });
+      assertEquals(2, delete.get(30, TimeUnit.SECONDS));
+      int saved = append.get(30, TimeUnit.SECONDS);
+      assertTrue(saved == 101 || saved == 303);
+      assertEquals(101, audit.findLogsByJobId(live, 303, 0).size());
+      assertEquals(101, audit.purgeLogsOlderThan(now.plusSeconds(60)));
+    } finally {
+      pool.shutdownNow();
+      assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test
+  void archiveRemovesLogsAndRejectsLateLines() {
+    var id = persist(newPendingJob()).getId();
+    var now = Instant.now();
+    assertEquals(1, auditStore().appendLogs(List.of(line(id, now, "before"))));
+    store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.RUNNING, null);
+    store()
+        .markJobSucceeded(id, null, null, Instant.EPOCH, Instant.EPOCH.plusSeconds(1), 100L, 50L);
+    assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(List.of(id), "tck", "tck-node"));
+    assertEquals(0, auditStore().appendLogs(List.of(line(id, now, "late"))));
+    assertTrue(auditStore().findLogsByJobId(id, 1, 0).isEmpty());
+    assertEquals(0, auditStore().purgeLogsOlderThan(now.plusSeconds(10)));
+  }
+
+  @Test
+  void logsRespectBothStoredAndCapturedOptIn() {
+    var engine = new RecordingEngine();
+    EncryptionHolder.install(
+        List.of(engine), RecordingEngine.ALGORITHM_ID, new SingleKeyProvider(), false);
+    var job = newPendingJob();
+    job.setEncryptedPayload(true);
+    var opted = persist(job).getId();
+    var plain = persist(newPendingJob()).getId();
+    var now = Instant.now();
+    var log =
+        new JobLogEntity(opted, now, JobLogEntity.LogLevel.INFO, "secret", Map.of("token", "abc"));
+    var captured = new JobLogEntity(plain, now, JobLogEntity.LogLevel.INFO, "captured", null, true);
+    assertEquals(3, auditStore().appendLogs(List.of(log, captured, line(plain, now, "clear"))));
+    assertTrue(
+        engine.encryptedPlaintexts.containsAll(List.of("secret", log.getMdcJson(), "captured")));
+    assertFalse(engine.encryptedPlaintexts.contains("clear"));
+    int before = engine.decryptCount.get();
+    var read = auditStore().findLogsByJobId(opted, 1, 0).get(0);
+    assertEquals("secret", read.getMessage());
+    assertEquals(log.getMdc(), read.getMdc());
+    assertEquals(before + 2, engine.decryptCount.get());
+  }
+
+  @Test
+  void globalEncryptionProtectsBothLogValues() {
+    var id = persist(newPendingJob()).getId();
+    var engine = new RecordingEngine();
+    EncryptionHolder.install(
+        List.of(engine), RecordingEngine.ALGORITHM_ID, new SingleKeyProvider(), true);
+    var log =
+        new JobLogEntity(
+            id,
+            Instant.now(),
+            JobLogEntity.LogLevel.INFO,
+            largeAuditText(),
+            Map.of("key", "value"));
+    assertEquals(1, auditStore().appendLogs(List.of(log)));
+    assertTrue(engine.encryptedPlaintexts.containsAll(List.of(log.getMessage(), log.getMdcJson())));
+    var read = auditStore().findLogsByJobId(id, 1, 0).get(0);
+    assertEquals(log.getMessage(), read.getMessage());
+    assertEquals(log.getMdc(), read.getMdc());
   }
 
   private static String largeAuditText() {
@@ -374,7 +566,7 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
   }
 
   @Test
-  void appendLog_largeMultibyteMessageWithMdc_isPurgedOnce() {
+  void appendLogs_largeMultibyteMessageWithMdc_isPurgedOnce() {
     var job = persist(newPendingJob());
     var cutoff = Instant.now();
     var log =
@@ -384,17 +576,17 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
             JobLogEntity.LogLevel.INFO,
             largeAuditText(),
             Map.of("traceId", "abc-123"));
-    auditStore().appendLog(log);
+    auditStore().appendLogs(List.of(log));
 
     assertEquals(1, auditStore().purgeLogsOlderThan(cutoff));
     assertEquals(0, auditStore().purgeLogsOlderThan(cutoff));
   }
 
   @Test
-  void appendLog_acceptsLargeMultibyteMessage() {
+  void appendLogs_acceptsLargeMultibyteMessage() {
     var job = persist(newPendingJob());
     var log =
         new JobLogEntity(job.getId(), Instant.now(), JobLogEntity.LogLevel.INFO, largeAuditText());
-    assertDoesNotThrow(() -> auditStore().appendLog(log));
+    assertDoesNotThrow(() -> auditStore().appendLogs(List.of(log)));
   }
 }

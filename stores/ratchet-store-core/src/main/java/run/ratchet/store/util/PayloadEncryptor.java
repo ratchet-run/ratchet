@@ -106,9 +106,14 @@ public final class PayloadEncryptor {
       String raw = markerCandidate(json);
       return raw == null ? json : replaceString(json, raw, escapePlain(raw));
     }
-    return JsonProviderHolder.provider()
-        .createValue(encryptToFrame(json.getBytes(UTF_8), target))
-        .toString();
+    return encryptJsonColumnWithKey(json, target).frame();
+  }
+
+  /** Encrypts a whole JSON document as one JSON string and names the key that it used. */
+  public static EncryptedValue encryptJsonColumnWithKey(String json, EncryptionTarget target) {
+    EncryptedValue value = encryptWithKey(json.getBytes(UTF_8), target);
+    return new EncryptedValue(
+        JsonProviderHolder.provider().createValue(value.frame()).toString(), value.keyId());
   }
 
   /** Decrypts a framed document or removes one escape from a plain JSON string. */
@@ -270,6 +275,13 @@ public final class PayloadEncryptor {
   // ---- Internals ----
 
   private static String encryptToFrame(byte[] plaintext, EncryptionTarget target) {
+    return encryptWithKey(plaintext, target).frame();
+  }
+
+  /** The key id comes from the same key as the frame, even during rotation. */
+  public record EncryptedValue(String frame, String keyId) {}
+
+  public static EncryptedValue encryptWithKey(byte[] plaintext, EncryptionTarget target) {
     PayloadEncryption engine = EncryptionHolder.writeEngine();
     KeyProvider provider = EncryptionHolder.keyProvider();
     EncryptionKey key;
@@ -291,7 +303,7 @@ public final class PayloadEncryptor {
     byte[] body =
         engine.encrypt(
             plaintext, new EncryptionContext(target.surface(), target.jobId(), key, aad));
-    return EncryptionEnvelope.encode(header, body);
+    return new EncryptedValue(EncryptionEnvelope.encode(header, body), key.keyId());
   }
 
   private static byte[] decryptFrame(EncryptionEnvelope.Frame frame, EncryptionTarget target) {

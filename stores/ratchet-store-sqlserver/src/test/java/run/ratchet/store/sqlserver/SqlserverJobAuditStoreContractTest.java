@@ -33,6 +33,16 @@ class SqlserverJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditC
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
 
   @Test
+  void deleteWaitsForAppend() throws Exception {
+    checkLogRace(fixture, "REPEATABLEREAD, ROWLOCK", true);
+  }
+
+  @Test
+  void appendSkipsDeletedOwner() throws Exception {
+    checkLogRace(fixture, "REPEATABLEREAD, ROWLOCK", false);
+  }
+
+  @Test
   void startingExecutionDoesNotWaitForAnUnrelatedHistoryRow() throws Exception {
     var store = store();
     var firstJob = store.create(newPendingJob()).getId();

@@ -32,3 +32,4 @@ V031__target_missing_since.sql
 V032__recurring_overlap_policy.sql
 V033__widen_archive_tags.sql
 V034__batch_child_run_time.sql
+V035__job_log_encryption.sql

@@ -85,6 +85,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -95,6 +96,7 @@ import org.jboss.logging.Logger;
 import run.ratchet.api.Nullable;
 import run.ratchet.api.ResourceLimit;
 import run.ratchet.api.WorkflowCondition;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.api.exception.ResourceNotConfiguredException;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobLogEntity;
@@ -161,11 +163,63 @@ final class MongoAuxiliaryOperations {
     return (int) ctx.executions().countDocuments(eq(JOB_ID, jobId));
   }
 
-  void appendLog(JobLogEntity logEntry) {
-    if (logEntry.getId() == null) {
-      logEntry.setId(UuidV7Factory.create());
+  int appendLogs(List<JobLogEntity> logs) {
+    if (logs.isEmpty()) return 0;
+    var ids = logs.stream().map(JobLogEntity::getJobId).distinct().toList();
+    var owners = new HashMap<UUID, Boolean>();
+    var flags = new Document("encrypted_payload", 1);
+    for (var doc : ctx.jobs().find(in(ID, ids)).projection(flags)) {
+      owners.put(doc.get(ID, UUID.class), doc.getBoolean("encrypted_payload", false));
     }
-    ctx.jobLogs().insertOne(DocumentMapper.toDocument(logEntry));
+    var retries =
+        logs.stream().map(JobLogEntity::getId).filter(Objects::nonNull).distinct().toList();
+    var stored = new HashMap<UUID, UUID>();
+    if (!retries.isEmpty()) {
+      for (var doc : ctx.jobLogs().find(in(ID, retries)).projection(new Document(JOB_ID, 1))) {
+        stored.put(doc.get(ID, UUID.class), doc.get(JOB_ID, UUID.class));
+      }
+    }
+    var live = logs.stream().filter(log -> owners.containsKey(log.getJobId())).toList();
+    var prepared =
+        live.stream()
+            .filter(log -> !log.getJobId().equals(stored.get(log.getId())))
+            .map(log -> DocumentMapper.toDocument(log.forStorage(owners.get(log.getJobId()))))
+            .toList();
+    int saved = live.size() - prepared.size();
+    if (prepared.isEmpty()) return saved;
+    var pending = prepared.stream().map(doc -> doc.get(JOB_ID, UUID.class)).distinct().toList();
+    var filter = in(ID, pending);
+    try (ClientSession session = ctx.startSession()) {
+      return session.withTransaction(
+          () -> {
+            // Write the owners so a concurrent delete forces a transaction retry.
+            ctx.jobs().updateMany(session, filter, inc("log_generation", 1L));
+            var present = new HashSet<UUID>();
+            for (var doc : ctx.jobs().find(session, filter).projection(flags)) {
+              var id = doc.get(ID, UUID.class);
+              if (doc.getBoolean("encrypted_payload", false) != owners.get(id)) {
+                throw new RatchetTransientStoreException(
+                    "Job encryption changed during log append");
+              }
+              present.add(id);
+            }
+            var rows = prepared.stream().filter(doc -> present.contains(doc.get(JOB_ID))).toList();
+            if (!rows.isEmpty()) ctx.jobLogs().insertMany(session, rows);
+            return saved + rows.size();
+          },
+          TRANSACTION_OPTIONS);
+    }
+  }
+
+  List<JobLogEntity> findLogsByJobId(UUID jobId, int limit, int offset) {
+    if (limit == 0) return List.of();
+    return ctx.jobLogs()
+        .find(eq(JOB_ID, jobId))
+        .sort(ascending(TS, ID))
+        .skip(offset)
+        .limit(limit)
+        .map(DocumentMapper::toJobLogEntity)
+        .into(new ArrayList<>());
   }
 
   int purgeLogsOlderThan(Instant cutoff) {

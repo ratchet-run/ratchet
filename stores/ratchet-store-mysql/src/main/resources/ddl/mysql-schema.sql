@@ -432,11 +432,17 @@ CREATE TABLE IF NOT EXISTS scheduler_job_log
     job_id  BINARY(16)                                   NOT NULL,
     ts      DATETIME(6)                                  NOT NULL,
     level   ENUM ('TRACE','DEBUG','INFO','WARN','ERROR') NOT NULL,
-    message MEDIUMTEXT                                   NOT NULL,
+    message LONGTEXT                                     NOT NULL,
     mdc     JSON                                         NULL,
+    encrypted_message BOOLEAN NOT NULL DEFAULT FALSE,
+    message_key_id VARCHAR(256) NULL,
+    encrypted_mdc BOOLEAN NOT NULL DEFAULT FALSE,
+    mdc_key_id VARCHAR(256) NULL,
     PRIMARY KEY (log_id),
     INDEX idx_joblog_job_ts (job_id, ts),
     INDEX idx_joblog_ts (ts),
+    INDEX idx_joblog_message_key_id (message_key_id),
+    INDEX idx_joblog_mdc_key_id (mdc_key_id),
     CONSTRAINT fk_log_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4

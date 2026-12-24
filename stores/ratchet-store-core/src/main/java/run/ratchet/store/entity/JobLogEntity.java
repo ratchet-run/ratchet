@@ -24,12 +24,18 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.JsonMapColumns;
 import run.ratchet.store.id.UuidV7EntityListener;
+import run.ratchet.store.id.UuidV7Factory;
+import run.ratchet.store.util.EncryptionTarget;
+import run.ratchet.store.util.JobEncryption;
+import run.ratchet.store.util.PayloadEncryptor;
 
 /** Immutable log entry for job execution events. */
 @Entity
@@ -37,7 +43,9 @@ import run.ratchet.store.id.UuidV7EntityListener;
     name = "scheduler_job_log",
     indexes = {
       @Index(name = "idx_joblog_job_ts", columnList = "job_id, ts"),
-      @Index(name = "idx_joblog_ts", columnList = "ts")
+      @Index(name = "idx_joblog_ts", columnList = "ts"),
+      @Index(name = "idx_joblog_message_key_id", columnList = "message_key_id"),
+      @Index(name = "idx_joblog_mdc_key_id", columnList = "mdc_key_id")
     })
 @EntityListeners(UuidV7EntityListener.class)
 public class JobLogEntity implements UuidV7EntityListener.UuidV7Assignable {
@@ -68,7 +76,108 @@ public class JobLogEntity implements UuidV7EntityListener.UuidV7Assignable {
 
   @Transient private String mdcMapJson;
 
+  @Column(name = "encrypted_message", nullable = false)
+  private boolean encryptedMessage;
+
+  @Column(name = "message_key_id", length = 256)
+  private String messageKeyId;
+
+  @Column(name = "encrypted_mdc", nullable = false)
+  private boolean encryptedMdc;
+
+  @Column(name = "mdc_key_id", length = 256)
+  private String mdcKeyId;
+
+  @Transient private boolean encryptedAtCapture;
+
   protected JobLogEntity() {}
+
+  /** Capture the owning job's encryption flag before buffering the line. */
+  public JobLogEntity(
+      UUID jobId,
+      Instant ts,
+      LogLevel level,
+      String message,
+      Map<String, Object> mdc,
+      boolean encryptedAtCapture) {
+    this(jobId, ts, level, message, mdc);
+    this.encryptedAtCapture = encryptedAtCapture;
+  }
+
+  /** Prepares a separate row so a transaction retry always starts with plaintext. */
+  public JobLogEntity forStorage(boolean encryptedPayload) {
+    if (id == null) id = UuidV7Factory.create();
+    var row = new JobLogEntity(jobId, ts, level, message);
+    row.id = id;
+    row.mdc = mdc;
+    if (JobEncryption.activeFor(encryptedAtCapture || encryptedPayload)) {
+      var text =
+          PayloadEncryptor.encryptWithKey(
+              message.getBytes(StandardCharsets.UTF_8),
+              EncryptionTarget.log(ProtectedSurface.LOG_MESSAGE, jobId, id));
+      row.message = text.frame();
+      row.encryptedMessage = true;
+      row.messageKeyId = text.keyId();
+      if (mdc != null) {
+        var context =
+            PayloadEncryptor.encryptJsonColumnWithKey(
+                mdc, EncryptionTarget.log(ProtectedSurface.LOG_MDC, jobId, id));
+        row.mdc = context.frame();
+        row.encryptedMdc = true;
+        row.mdcKeyId = context.keyId();
+      }
+    }
+    return row;
+  }
+
+  public boolean isEncryptedMessage() {
+    return encryptedMessage;
+  }
+
+  public boolean isEncryptedMdc() {
+    return encryptedMdc;
+  }
+
+  public String getMessageKeyId() {
+    return messageKeyId;
+  }
+
+  public String getMdcKeyId() {
+    return mdcKeyId;
+  }
+
+  /**
+   * Returns plaintext without modifying the managed row or interpreting old plaintext as a frame.
+   */
+  public JobLogEntity plaintext() {
+    return fromStorage(id, jobId, ts, level, message, mdc, encryptedMessage, encryptedMdc);
+  }
+
+  public static JobLogEntity fromStorage(
+      UUID id,
+      UUID jobId,
+      Instant ts,
+      LogLevel level,
+      String message,
+      String mdc,
+      boolean encryptedMessage,
+      boolean encryptedMdc) {
+    String text =
+        encryptedMessage
+            ? PayloadEncryptor.decryptValue(
+                message, EncryptionTarget.log(ProtectedSurface.LOG_MESSAGE, jobId, id))
+            : message;
+    String json =
+        encryptedMdc
+            ? PayloadEncryptor.decryptJsonColumn(
+                mdc, EncryptionTarget.log(ProtectedSurface.LOG_MDC, jobId, id))
+            : mdc;
+    var log = new JobLogEntity(jobId, ts, level, text);
+    log.id = id;
+    log.mdc = json;
+    log.encryptedAtCapture = encryptedMessage || encryptedMdc;
+    return log;
+  }
 
   public JobLogEntity(UUID jobId, Instant ts, LogLevel level, String message) {
     this(jobId, ts, level, message, null);

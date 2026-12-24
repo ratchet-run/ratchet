@@ -189,8 +189,10 @@ final class MongoStoreContext extends AbstractStoreContext {
     return database.getCollection("scheduler_job_completion_receipt");
   }
 
-  void deleteCompletionReceipts(ClientSession session, List<UUID> jobIds) {
-    if (!jobIds.isEmpty()) completionReceipts().deleteMany(session, in(JOB_ID, jobIds));
+  void deleteJobHistory(ClientSession session, List<UUID> jobIds) {
+    if (jobIds.isEmpty()) return;
+    completionReceipts().deleteMany(session, in(JOB_ID, jobIds));
+    jobLogs().deleteMany(session, in(JOB_ID, jobIds));
   }
 
   MongoCollection<Document> jobs() {

@@ -16,9 +16,15 @@
 package run.ratchet.store.sql;
 
 import jakarta.persistence.FlushModeType;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.KeyRule;
@@ -483,23 +489,164 @@ public final class SqlExecutionHistory {
         .intValue();
   }
 
-  public void appendLog(JobLogEntity logEntry) {
-    if (logEntry.getId() == null) logEntry.setId(UuidV7Factory.create());
+  public int appendLogs(List<JobLogEntity> logs) {
+    var ids = logs.stream().map(JobLogEntity::getJobId).distinct().toList();
+    var owners = new HashMap<UUID, Boolean>();
+    int page = SqlBusinessKeyReservations.OWNER_PAGE_SIZE;
+    for (int start = 0; start < ids.size(); start += page) {
+      var chunk = ids.subList(start, Math.min(start + page, ids.size()));
+      for (Object result :
+          selectIds(
+              "SELECT job_id, encrypted_payload FROM scheduler_job WHERE job_id IN (%s)", chunk)) {
+        Object[] row = (Object[]) result;
+        owners.put(RowValues.uuidOrNull(row[0]), RowValues.booleanOrFalse(row[1]));
+      }
+    }
+
+    // A lost commit reply can leave the caller with ids for lines already saved.
+    var retries =
+        logs.stream().map(JobLogEntity::getId).filter(Objects::nonNull).distinct().toList();
+    var stored = new HashMap<UUID, UUID>();
+    for (int start = 0; start < retries.size(); start += page) {
+      var chunk = retries.subList(start, Math.min(start + page, retries.size()));
+      for (Object result :
+          selectIds("SELECT log_id, job_id FROM scheduler_job_log WHERE log_id IN (%s)", chunk)) {
+        Object[] row = (Object[]) result;
+        stored.put(RowValues.uuidOrNull(row[0]), RowValues.uuidOrNull(row[1]));
+      }
+    }
+    var live = logs.stream().filter(log -> owners.containsKey(log.getJobId())).toList();
+    var rows =
+        live.stream()
+            .filter(log -> !log.getJobId().equals(stored.get(log.getId())))
+            .map(log -> log.forStorage(owners.get(log.getJobId())))
+            .toList();
+    int saved = live.size() - rows.size();
+    if (rows.isEmpty()) return saved;
+
+    if (codec != SqlDialectCodec.ORACLE) {
+      var ordered =
+          rows.stream()
+              .map(JobLogEntity::getJobId)
+              .distinct()
+              .sorted(Comparator.comparing(UUID::toString))
+              .toList();
+      var locked = new HashSet<UUID>();
+      for (int start = 0; start < ordered.size(); start += page) {
+        var chunk = ordered.subList(start, Math.min(start + page, ordered.size()));
+        for (Object id : selectIds(appendLockSql(), chunk)) locked.add(RowValues.uuidOrNull(id));
+      }
+      rows = rows.stream().filter(row -> locked.contains(row.getJobId())).toList();
+    }
+    // Ten columns per row. Respect Oracle's INSERT ALL and SQL Server's parameter limits.
+    for (int start = 0; start < rows.size(); ) {
+      int end = Math.min(start + 90, rows.size());
+      if (codec == SqlDialectCodec.ORACLE) {
+        // Use a single INSERT for large CLOB binds and for EMPTY_CLOB().
+        for (int i = start; i < end; i++) {
+          var row = rows.get(i);
+          if (row.getMessage().isEmpty()
+              || row.getMessage().length() > 8000
+              || (row.getMdcJson() != null && row.getMdcJson().length() > 8000)) {
+            end = Math.max(start + 1, i);
+            break;
+          }
+        }
+      }
+      insertLogs(rows.subList(start, end));
+      start = end;
+    }
+    return saved + rows.size();
+  }
+
+  private List<?> selectIds(String sql, List<UUID> ids) {
+    var query =
+        NativeQueries.create(
+            ctx.em(), sql.formatted(String.join(",", Collections.nCopies(ids.size(), "?"))));
+    int index = 1;
+    for (UUID id : ids) query.setParameter(index++, codec.uuid(id));
+    return query.getResultList();
+  }
+
+  private String appendLockSql() {
+    return switch (codec) {
+      case POSTGRESQL ->
+          """
+          SELECT job_id FROM scheduler_job WHERE job_id IN (%s)
+          ORDER BY job_id FOR KEY SHARE
+          """;
+      case MYSQL ->
+          """
+          SELECT job_id FROM scheduler_job FORCE INDEX (PRIMARY) WHERE job_id IN (%s)
+          ORDER BY job_id LOCK IN SHARE MODE
+          """;
+      case SQLSERVER ->
+          """
+          SELECT job_id FROM scheduler_job WITH (REPEATABLEREAD, ROWLOCK)
+          WHERE job_id IN (%s) ORDER BY job_id
+          """;
+      case ORACLE -> throw new IllegalStateException("Oracle uses the foreign key");
+    };
+  }
+
+  private void insertLogs(List<JobLogEntity> rows) {
     String level = codec == SqlDialectCodec.ORACLE ? "\"level\"" : "level";
-    String sql =
+    String target =
         """
-        INSERT INTO scheduler_job_log (log_id, job_id, ts, %s, message, mdc)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INTO scheduler_job_log (log_id,job_id,ts,%s,message,mdc,
+          encrypted_message,message_key_id,encrypted_mdc,mdc_key_id) VALUES
         """
             .formatted(level);
-    NativeQueries.create(ctx.em(), sql)
-        .setParameter(1, codec.uuid(logEntry.getId()))
-        .setParameter(2, codec.uuid(logEntry.getJobId()))
-        .setParameter(3, timestampOrNull(logEntry.getTs()))
-        .setParameter(4, logEntry.getLevel().name())
-        .setParameter(5, logEntry.getMessage())
-        .setParameter(6, logEntry.getMdcJson())
-        .executeUpdate();
+    boolean empty = codec == SqlDialectCodec.ORACLE && rows.get(0).getMessage().isEmpty();
+    String values = empty ? "(?,?,?,?,EMPTY_CLOB(),?,?,?,?,?)" : "(?,?,?,?,?,?,?,?,?,?)";
+    String sql =
+        codec == SqlDialectCodec.ORACLE && rows.size() > 1
+            ? "INSERT ALL " + (target + values + " ").repeat(rows.size()) + " SELECT 1 FROM dual"
+            : "INSERT " + target + String.join(",", Collections.nCopies(rows.size(), values));
+    var query = NativeQueries.create(ctx.em(), sql);
+    int index = 1;
+    for (var row : rows) {
+      query
+          .setParameter(index++, codec.uuid(row.getId()))
+          .setParameter(index++, codec.uuid(row.getJobId()))
+          .setParameter(index++, timestampOrNull(row.getTs()))
+          .setParameter(index++, row.getLevel().name());
+      if (!empty) query.setParameter(index++, row.getMessage());
+      query
+          .setParameter(index++, row.getMdcJson())
+          .setParameter(index++, row.isEncryptedMessage())
+          .setParameter(index++, row.getMessageKeyId())
+          .setParameter(index++, row.isEncryptedMdc())
+          .setParameter(index++, row.getMdcKeyId());
+    }
+    try {
+      query.executeUpdate();
+    } catch (RuntimeException failure) {
+      if (codec == SqlDialectCodec.ORACLE) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+          if (cause instanceof SQLException error && error.getErrorCode() == 2291) {
+            throw new RatchetTransientStoreException("Job deleted during log append", failure);
+          }
+        }
+      }
+      throw failure;
+    }
+  }
+
+  public List<JobLogEntity> findLogsByJobId(UUID jobId, int limit, int offset) {
+    if (limit == 0) return List.of();
+    return ctx
+        .em()
+        .createQuery(
+            "SELECT l FROM JobLogEntity l WHERE l.jobId = :jid ORDER BY l.ts, l.id",
+            JobLogEntity.class)
+        .setParameter("jid", jobId)
+        .setFirstResult(offset)
+        .setMaxResults(limit)
+        .getResultList()
+        .stream()
+        .map(JobLogEntity::plaintext)
+        .toList();
   }
 
   public int purgeLogsOlderThan(Instant cutoff) {

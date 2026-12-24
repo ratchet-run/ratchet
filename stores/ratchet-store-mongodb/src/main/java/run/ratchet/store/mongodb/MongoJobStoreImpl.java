@@ -1038,8 +1038,13 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public void appendLog(JobLogEntity logEntry) {
-    auxiliary.appendLog(logEntry);
+  public int appendLogs(List<JobLogEntity> logs) {
+    return auxiliary.appendLogs(logs);
+  }
+
+  @Override
+  public List<JobLogEntity> findLogsByJobId(UUID jobId, int limit, int offset) {
+    return auxiliary.findLogsByJobId(jobId, limit, offset);
   }
 
   @Override

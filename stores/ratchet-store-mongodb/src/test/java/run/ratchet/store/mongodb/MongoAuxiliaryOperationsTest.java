@@ -16,11 +16,16 @@
 package run.ratchet.store.mongodb;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static run.ratchet.store.mongodb.MongoFieldNames.ACTIVE_COUNT;
@@ -36,6 +41,7 @@ import com.mongodb.TransactionOptions;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoCursor;
 import com.mongodb.client.TransactionBody;
 import com.mongodb.client.model.BulkWriteOptions;
 import com.mongodb.client.model.UpdateOneModel;
@@ -44,13 +50,67 @@ import com.mongodb.client.result.DeleteResult;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Consumer;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.entity.JobLogEntity;
 
 class MongoAuxiliaryOperationsTest {
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @SuppressWarnings("unchecked")
+  void logAppendRechecksOwnerEncryptionBeforeInsert(boolean flagChanged) {
+    var ctx = mock(MongoStoreContext.class);
+    var session = mock(ClientSession.class);
+    MongoCollection<Document> jobs = mock(MongoCollection.class);
+    MongoCollection<Document> logs = mock(MongoCollection.class);
+    FindIterable<Document> owners = mock(FindIterable.class);
+    MongoCursor<Document> cursor = mock(MongoCursor.class);
+    var id = UUID.randomUUID();
+    var live = new JobLogEntity(id, Instant.now(), JobLogEntity.LogLevel.INFO, "live");
+    when(ctx.startSession())
+        .thenAnswer(
+            invocation -> {
+              assertNotNull(live.getId());
+              return session;
+            });
+    when(ctx.jobs()).thenReturn(jobs);
+    when(ctx.jobLogs()).thenReturn(logs);
+    when(session.withTransaction(any(TransactionBody.class), any(TransactionOptions.class)))
+        .thenAnswer(invocation -> ((TransactionBody<?>) invocation.getArgument(0)).execute());
+    when(jobs.find(any(Bson.class))).thenReturn(owners);
+    when(jobs.find(eq(session), any(Bson.class))).thenReturn(owners);
+    when(owners.projection(any(Bson.class))).thenReturn(owners);
+    when(owners.iterator()).thenReturn(cursor);
+    when(cursor.hasNext()).thenReturn(true, false, true, false);
+    when(cursor.next())
+        .thenReturn(
+            new Document(ID, id), new Document(ID, id).append("encrypted_payload", flagChanged));
+    var missing =
+        new JobLogEntity(UUID.randomUUID(), Instant.now(), JobLogEntity.LogLevel.INFO, "gone");
+    var append = new MongoAuxiliaryOperations(ctx);
+    if (flagChanged) {
+      assertThrows(
+          RatchetTransientStoreException.class, () -> append.appendLogs(List.of(missing, live)));
+      verify(logs, never()).insertMany(eq(session), anyList());
+      return;
+    }
+    assertEquals(1, append.appendLogs(List.of(missing, live)));
+    verify(logs, never()).find(any(Bson.class));
+    var order = inOrder(jobs, logs, ctx);
+    order.verify(jobs).find(any(Bson.class));
+    order.verify(ctx).startSession();
+    order.verify(jobs).updateMany(eq(session), any(Bson.class), any(Bson.class));
+    order.verify(jobs).find(eq(session), any(Bson.class));
+    order.verify(logs).insertMany(session, List.of(DocumentMapper.toDocument(live)));
+  }
 
   @Test
   @SuppressWarnings("unchecked")

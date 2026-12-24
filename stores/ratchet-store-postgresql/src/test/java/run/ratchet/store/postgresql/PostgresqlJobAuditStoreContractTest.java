@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.postgresql;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -22,7 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
@@ -37,6 +41,40 @@ import run.ratchet.tck.store.AbstractSqlClaimExecutionAuditContract;
 class PostgresqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContract {
 
   private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
+
+  @Test
+  void deleteWaitsForAppend() throws Exception {
+    checkLogRace(fixture, "FOR KEY SHARE", true);
+  }
+
+  @Test
+  void appendSkipsDeletedOwner() throws Exception {
+    checkLogRace(fixture, "FOR KEY SHARE", false);
+  }
+
+  @Test
+  void openAppendAllowsStatusUpdate() throws Exception {
+    var audit = auditStore();
+    var id = persist(newPendingJob()).getId();
+    assertTrue(store().tryPickUpJob(id, "worker"));
+    var worker = Executors.newSingleThreadExecutor();
+    try {
+      fixture.runInTransaction(
+          () -> {
+            assertEquals(1, audit.appendLogs(List.of(line(id, Instant.now(), "live"))));
+            var update =
+                worker.submit(
+                    () ->
+                        store()
+                            .compareAndSwapStatus(
+                                id, JobStatus.RUNNING, JobStatus.FAILED, "failed"));
+            assertTrue(assertDoesNotThrow(() -> update.get(5, TimeUnit.SECONDS)));
+          });
+    } finally {
+      worker.shutdownNow();
+      assertTrue(worker.awaitTermination(10, TimeUnit.SECONDS));
+    }
+  }
 
   @Test
   void beginClaimExecutionPropagatesAnUnrelatedUniqueKeyViolation() {

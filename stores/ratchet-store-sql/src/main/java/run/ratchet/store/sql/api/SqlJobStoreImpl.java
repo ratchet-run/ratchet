@@ -981,8 +981,13 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public void appendLog(JobLogEntity log) {
-    operations.auxiliary().appendLog(log);
+  public int appendLogs(List<JobLogEntity> logs) {
+    return operations.auxiliary().appendLogs(logs);
+  }
+
+  @Override
+  public List<JobLogEntity> findLogsByJobId(UUID jobId, int limit, int offset) {
+    return operations.auxiliary().findLogsByJobId(jobId, limit, offset);
   }
 
   @Override

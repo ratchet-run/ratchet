@@ -712,6 +712,8 @@ class MongoCollectionInitializer {
         Indexes.compoundIndex(Indexes.ascending(JOB_ID), Indexes.ascending(TS)),
         "idx_log_job_ts");
     createIndex(coll, Indexes.ascending(TS), "idx_log_ts");
+    createIndex(coll, Indexes.ascending("message_key_id"), "idx_joblog_message_key_id");
+    createIndex(coll, Indexes.ascending("mdc_key_id"), "idx_joblog_mdc_key_id");
   }
 
   private void createArchiveIndexes() {
