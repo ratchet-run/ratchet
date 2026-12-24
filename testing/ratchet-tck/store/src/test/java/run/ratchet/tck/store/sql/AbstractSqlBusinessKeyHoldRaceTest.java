@@ -35,6 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -277,6 +278,184 @@ public abstract class AbstractSqlBusinessKeyHoldRaceTest {
     assertTrue(holds.get() > 0, "cancel must create holds");
     assertTrue(releases.get() > 0, "release by claim must delete a hold");
     assertTrue(expired.get() > 0, "expiry sweep must delete a hold");
+  }
+
+  protected abstract long sessionId();
+
+  protected abstract boolean awaitBlockedSession(long waiter, long holder, Duration timeout);
+
+  @Test
+  void releaseSeesHoldCommittedWhileWaitingForJobLock() throws Exception {
+    var store = fixture().store();
+    var job = fixture().newPendingJob();
+    String key = "cancel-release-" + UUID.randomUUID();
+    job.setBusinessKey(key);
+    store.create(job);
+    var id = job.getId();
+    var claim = store.claimNextBatch(1, "cancel-node").get(0);
+    assertEquals(id, claim.getId());
+    var executor = Executors.newSingleThreadExecutor();
+    Thread caller = Thread.currentThread();
+    var waiter = new CompletableFuture<Long>();
+    var release = new AtomicReference<Future<Boolean>>();
+    try {
+      fixture()
+          .observeNativeQueries(
+              (sql, event) -> {
+                if (Thread.currentThread() != caller) {
+                  if (!event.completed() && !waiter.isDone()) waiter.complete(sessionId());
+                  return;
+                }
+                if (event.completed()
+                    && event.operation().equals("executeUpdate")
+                    && sql.contains("held_claim_seq")
+                    && release.get() == null) {
+                  long holder = sessionId();
+                  release.set(
+                      executor.submit(() -> store.releaseBusinessKeyHold(id, claim.getClaimSeq())));
+                  assertTrue(
+                      awaitBlockedSession(
+                          waiter.orTimeout(10, TimeUnit.SECONDS).join(),
+                          holder,
+                          Duration.ofSeconds(10)));
+                }
+              });
+      assertTrue(store.cancelRunningJob(id, Instant.now().plusSeconds(3600)));
+      assertTrue(release.get() != null, "The hold update must trigger release");
+      assertTrue(release.get().get(30, TimeUnit.SECONDS));
+      assertEquals(List.of(), remainingHoldKeys(key));
+    } finally {
+      fixture().observeNativeQueries((sql, event) -> {});
+      executor.shutdownNow();
+      assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test
+  void nodeSweepAndDelete() throws Exception {
+    assertSweepBlocksRemoval(false, false);
+  }
+
+  @Test
+  void nodeSweepAndArchive() throws Exception {
+    assertSweepBlocksRemoval(false, true);
+  }
+
+  @Test
+  void expirySweepAndDelete() throws Exception {
+    assertSweepBlocksRemoval(true, false);
+  }
+
+  @Test
+  void expirySweepAndArchive() throws Exception {
+    assertSweepBlocksRemoval(true, true);
+  }
+
+  private void assertSweepBlocksRemoval(boolean expiry, boolean archive) throws Exception {
+    var store = fixture().store();
+    var job = fixture().newPendingJob();
+    String key = "sweep-remove-" + UUID.randomUUID();
+    job.setBusinessKey(key);
+    store.create(job);
+    UUID id = job.getId();
+    assertEquals(id, store.claimNextBatch(1, "held-node").get(0).getId());
+    Instant now = Instant.now();
+    assertTrue(store.cancelRunningJob(id, now.minusSeconds(60)));
+    var failures = new ConcurrentLinkedQueue<String>();
+    var executor = Executors.newSingleThreadExecutor();
+    Thread caller = Thread.currentThread();
+    var waiter = new CompletableFuture<Long>();
+    var removal = new AtomicReference<Future<?>>();
+    try {
+      fixture().observeTransientFailures((method, failure) -> failures.add(rootMessage(failure)));
+      fixture()
+          .observeNativeQueries(
+              (sql, event) -> {
+                if (Thread.currentThread() != caller) {
+                  if (!event.completed() && !waiter.isDone()) waiter.complete(sessionId());
+                  return;
+                }
+                // Stop after the sweep locks the hold. Removal must wait before touching its index
+                // entries.
+                if (event.completed()
+                    && event.operation().equals("getResultList")
+                    && sql.contains("scheduler_business_key_reservation")
+                    && (sql.contains("SKIP LOCKED") || sql.contains("READPAST"))
+                    && removal.get() == null) {
+                  long holder = sessionId();
+                  removal.set(
+                      executor.submit(
+                          () -> {
+                            if (archive) {
+                              assertEquals(
+                                  1,
+                                  fixture()
+                                      .archiveStore()
+                                      .archiveAndDeleteJobsBatch(List.of(id), "test", "tck"));
+                            } else {
+                              store.delete(id);
+                            }
+                          }));
+                  assertTrue(
+                      awaitBlockedSession(
+                          waiter.orTimeout(10, TimeUnit.SECONDS).join(),
+                          holder,
+                          Duration.ofSeconds(10)));
+                }
+              });
+      assertEquals(
+          1,
+          expiry
+              ? store.deleteExpiredBusinessKeyHolds(now, 1)
+              : store.releaseBusinessKeyHolds(List.of("held-node")));
+      assertTrue(removal.get() != null, "The hold lock must trigger removal");
+      removal.get().get(30, TimeUnit.SECONDS);
+      assertTrue(failures.isEmpty(), failures::toString);
+      assertEquals(List.of(), remainingHoldKeys(key));
+    } finally {
+      fixture().observeNativeQueries((sql, event) -> {});
+      fixture().observeTransientFailures((method, failure) -> {});
+      executor.shutdownNow();
+      assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void sweepDeletesAnOrphanButSkipsALockedJob(boolean expiry) throws Exception {
+    Instant now = Instant.now();
+    var keys = createHolds("orphan-", "held-node", now.minusSeconds(60), 2);
+
+    var store = fixture().store();
+    Callable<Integer> sweep =
+        () ->
+            expiry
+                ? store.deleteExpiredBusinessKeyHolds(now, 2)
+                : store.releaseBusinessKeyHolds(List.of("held-node"));
+    var executor = Executors.newSingleThreadExecutor();
+    try (var connection = fixture().openConnection();
+        var statement = connection.createStatement()) {
+      assertEquals(
+          1, statement.executeUpdate("DELETE FROM scheduler_job WHERE business_key = 'orphan-0'"));
+      connection.setAutoCommit(false);
+      try {
+        assertEquals(
+            1,
+            statement.executeUpdate(
+                """
+                UPDATE scheduler_job SET row_version = row_version + 1
+                WHERE business_key = 'orphan-1'
+                """));
+        assertEquals(1, executor.submit(sweep).get(10, TimeUnit.SECONDS));
+        assertEquals(List.of(keys.get(1)), remainingHoldKeys("orphan-"));
+      } finally {
+        connection.rollback();
+      }
+    } finally {
+      executor.shutdownNow();
+      assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
+    }
+    assertEquals(1, sweep.call());
   }
 
   @Test
