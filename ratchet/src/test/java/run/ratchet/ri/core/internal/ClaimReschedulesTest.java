@@ -40,7 +40,6 @@ import java.lang.reflect.Field;
 import java.sql.SQLTransientConnectionException;
 import java.time.Instant;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -109,13 +108,12 @@ class ClaimReschedulesTest {
   void oneRecoveryTickRestartsAThousandRefusedClaims() {
     var current = new AtomicReference<>(refusingExecutor());
     AttemptWrites writes = withRefusingTimer(current);
-    List<Integer> accepted = new ArrayList<>();
+    AtomicInteger accepted = new AtomicInteger();
     Runnable failed = mock(Runnable.class);
     when(store.releaseClaim(eq(JOB), eq("release"), eq(TIME), eq(2), anyLong())).thenReturn(true);
     writes.startGuardedRecovery(this);
     try {
       for (int i = 0; i < 1000; i++) {
-        int expected = i;
         assertTrue(
             writes.handOffClaim(
                 JOB,
@@ -124,17 +122,21 @@ class ClaimReschedulesTest {
                 TIME,
                 2,
                 () -> false,
-                () -> accepted.add(expected),
+                accepted::incrementAndGet,
                 failed,
                 failed));
       }
       current.set(scheduler);
       clock.set(TimeUnit.SECONDS.toNanos(1));
       writes.recoverGuardedOutcome();
-      assertEquals(1, accepted.size());
+      assertEquals(1, accepted.get());
       while (!tasks.isEmpty()) tasks.remove().run();
-      assertEquals(1000, accepted.size());
-      for (int i = 0; i < accepted.size(); i++) assertEquals(i, accepted.get(i));
+      assertEquals(1000, accepted.get());
+      ArgumentCaptor<Long> sequences = ArgumentCaptor.forClass(Long.class);
+      verify(store, times(1000))
+          .releaseClaim(eq(JOB), eq("release"), eq(TIME), eq(2), sequences.capture());
+      List<Long> claims = sequences.getAllValues();
+      for (int i = 0; i < 1000; i++) assertEquals((long) i, claims.get(i));
       verifyNoInteractions(failed);
     } finally {
       writes.stopGuardedRecovery(this);

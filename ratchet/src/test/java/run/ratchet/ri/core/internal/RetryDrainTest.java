@@ -249,6 +249,39 @@ class RetryDrainTest {
   }
 
   @Test
+  void blockedExecutorQueuesOnlyOneProbeAcrossManyTicks() {
+    retain(101);
+    capture(executor, tasks);
+    for (int i = 0; i < 100; i++) drain.recoverRetained();
+    assertEquals(100, completed.size());
+    assertEquals(1, tasks.size());
+  }
+
+  @Test
+  void unstartedProbeCanBeReplacedAfterSixtySeconds() {
+    retain(4);
+    capture(executor, tasks);
+    drain.recoverRetained();
+    clock.set(TimeUnit.SECONDS.toNanos(60) - 1);
+    drain.recoverRetained();
+    assertEquals(1, tasks.size());
+    clock.incrementAndGet();
+    drain.recoverRetained();
+    assertEquals(2, tasks.size());
+  }
+
+  @Test
+  void refusedProbeIsOfferedAgainOnTheNextTick() {
+    retain(4);
+    drain.recoverRetained();
+    capture(executor, tasks);
+    drain.recoverRetained();
+    assertEquals(1, tasks.size());
+    drain.recoverRetained();
+    assertEquals(1, tasks.size());
+  }
+
+  @Test
   void acceptedButUnstartedProbeLeavesAllWritesAvailableInline() {
     retain(4);
     capture(executor, tasks);
