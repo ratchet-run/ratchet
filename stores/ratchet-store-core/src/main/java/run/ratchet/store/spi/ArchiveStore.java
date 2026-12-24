@@ -68,6 +68,9 @@ public interface ArchiveStore {
    * <p>Leaves out jobs whose business key is still held after a running cancel. Apply this filter
    * before {@code limit}, so held jobs do not crowd out archivable ones.
    *
+   * <p>Before applying the limit, skip jobs whose type or terminal status this node does not know.
+   * On MongoDB, also skip jobs with an unknown {@code paused_from_status}.
+   *
    * @param olderThan jobs whose last-update timestamp is strictly before this instant are
    *     candidates; never {@code null}
    * @param limit maximum number of candidates to return; must be positive
@@ -77,7 +80,7 @@ public interface ArchiveStore {
 
   /**
    * Counts active terminal jobs old enough to archive. Transaction attribute: {@code SUPPORTS}.
-   * Leaves out the same held jobs as {@link #findJobIdsForArchiving}.
+   * Applies the same filters as {@link #findJobIdsForArchiving}.
    *
    * @param olderThan jobs whose last-update timestamp is strictly before this instant are counted;
    *     never {@code null}

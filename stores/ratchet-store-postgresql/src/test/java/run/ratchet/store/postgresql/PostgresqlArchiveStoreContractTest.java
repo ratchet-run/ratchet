@@ -46,16 +46,17 @@ class PostgresqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
   }
 
   @Override
-  protected void allowAnyBackoffPolicyName(boolean allowed) {
+  protected void allowUnknownName(ArchiveField field, boolean allowed) {
     try (var connection = fixture.openConnection();
         var statement = connection.createStatement()) {
-      statement.execute("ALTER TABLE scheduler_job DROP CONSTRAINT IF EXISTS chk_backoff_policy");
+      statement.execute("ALTER TABLE scheduler_job DROP CONSTRAINT IF EXISTS chk_" + field.column);
       if (!allowed) {
         statement.execute(
             """
-            ALTER TABLE scheduler_job ADD CONSTRAINT chk_backoff_policy
-            CHECK (backoff_policy IN ('NONE', 'FIXED', 'EXPONENTIAL'))
-            """);
+            ALTER TABLE scheduler_job ADD CONSTRAINT chk_%1$s
+            CHECK (%1$s IN (%2$s))
+            """
+                .formatted(field.column, field.sqlNames));
       }
     } catch (SQLException e) {
       throw new IllegalStateException(e);
@@ -63,11 +64,11 @@ class PostgresqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
   }
 
   @Override
-  protected void overwriteBackoffPolicy(UUID id, String name) {
+  protected void overwriteName(UUID id, ArchiveField field, String name) {
     try (var connection = fixture.openConnection();
         var update =
             connection.prepareStatement(
-                "UPDATE scheduler_job SET backoff_policy = ? WHERE job_id = ?")) {
+                "UPDATE scheduler_job SET " + field.column + " = ? WHERE job_id = ?")) {
       update.setString(1, name);
       update.setObject(2, id);
       if (update.executeUpdate() != 1) throw new AssertionError("No row for " + id);

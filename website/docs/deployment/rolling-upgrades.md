@@ -57,6 +57,10 @@ with no time limit, until a new node runs it. If the new version paused a job fr
 does not know, `resumeJob` on an old node throws an `IllegalStateException` and the job stays `PAUSED`.
 Resume it on a new node.
 
+An old node skips finished jobs with an unknown job type or terminal status when it counts and
+selects jobs to archive. On MongoDB it also skips jobs with an unknown `paused_from_status`.
+These jobs stay in `scheduler_job` until a node that knows the values archives them.
+
 To avoid the wait, deploy the new classes to every node first and submit jobs that use them
 afterwards. If you cannot do that, give the new jobs a tag that the old nodes exclude, or raise the
 limit above the time that your deployment takes. If you rename or delete a job class, keep the old

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -55,15 +56,75 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     cleanupStore();
   }
 
-  /** Removes or restores the schema rule that lists the known backoff policy names. */
-  protected void allowAnyBackoffPolicyName(boolean allowed) {}
+  protected enum ArchiveField {
+    BACKOFF_POLICY("backoff_policy", BackoffPolicy.values()),
+    JOB_TYPE("job_type", JobExecutionType.values()),
+    STATUS(
+        "terminal_status",
+        Arrays.stream(JobStatus.values()).filter(JobStatus::isTerminal).toArray(JobStatus[]::new));
 
-  /**
-   * Stores a backoff policy name directly on a job. The default skips the test for fixtures that
-   * cannot write raw values. Each bundled store overrides this method.
-   */
-  protected void overwriteBackoffPolicy(UUID jobId, String name) {
-    throw new TestAbortedException("store does not expose raw backoff policy writes");
+    public final String column;
+    public final String sqlNames;
+
+    ArchiveField(String column, Enum<?>[] values) {
+      this.column = column;
+      sqlNames =
+          Arrays.stream(values)
+              .map(value -> "'" + value.name() + "'")
+              .collect(Collectors.joining(","));
+    }
+  }
+
+  /** Widens or restores the column constraint for a rolling upgrade test. */
+  protected void allowUnknownName(ArchiveField field, boolean allowed) {}
+
+  protected void overwriteName(UUID jobId, ArchiveField field, String name) {
+    throw new TestAbortedException("store does not expose raw enum writes");
+  }
+
+  @Test
+  void archiveSkipsUnknownJobTypeBeforeLimit() throws InterruptedException {
+    assertArchiveSkipsUnknown(ArchiveField.JOB_TYPE);
+  }
+
+  @Test
+  void archiveSkipsUnknownStatusBeforeLimit() throws InterruptedException {
+    assertArchiveSkipsUnknown(ArchiveField.STATUS);
+  }
+
+  private void assertArchiveSkipsUnknown(ArchiveField field) throws InterruptedException {
+    var held = completeJob(persist(newPendingJob())).getId();
+    waitPast(Instant.now());
+    var first = completeJob(persist(newPendingJob())).getId();
+    waitPast(Instant.now());
+    var second = completeJob(persist(newPendingJob())).getId();
+    var cutoff = Instant.now().plusSeconds(60);
+    try {
+      allowUnknownName(field, true);
+      overwriteName(held, field, "FUTURE");
+      assertEquals(2, archiveStore().countJobsForArchiving(cutoff));
+      for (var expected : List.of(first, second)) {
+        var ids = archiveStore().findJobIdsForArchiving(cutoff, 1);
+        assertEquals(List.of(expected), ids);
+        assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(ids, "test", "tck"));
+        assertTrue(archiveStore().findArchivedJob(expected).isPresent());
+      }
+      assertEquals(0, archiveStore().countJobsForArchiving(cutoff));
+      assertTrue(archiveStore().findJobIdsForArchiving(cutoff, 1).isEmpty());
+      assertTrue(archiveStore().findArchivedJob(held).isEmpty());
+      overwriteName(held, field, field == ArchiveField.JOB_TYPE ? "SINGLE" : "SUCCEEDED");
+      assertEquals(List.of(held), archiveStore().findJobIdsForArchiving(cutoff, 1));
+    } finally {
+      restoreConstraint(field);
+    }
+  }
+
+  private void restoreConstraint(ArchiveField field) {
+    try {
+      cleanupStore();
+    } finally {
+      allowUnknownName(field, false);
+    }
   }
 
   @Test
@@ -221,8 +282,8 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
 
     try {
       // A newer version can add a policy during a rolling upgrade.
-      allowAnyBackoffPolicyName(true);
-      overwriteBackoffPolicy(first, "FIBONACCI");
+      allowUnknownName(ArchiveField.BACKOFF_POLICY, true);
+      overwriteName(first, ArchiveField.BACKOFF_POLICY, "FIBONACCI");
 
       assertEquals(
           2, archiveStore().archiveAndDeleteJobsBatch(List.of(first, second), "test", "tck"));
@@ -235,11 +296,7 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
           BackoffPolicy.FIXED,
           archiveStore().findArchivedJob(second).orElseThrow().getBackoffPolicy());
     } finally {
-      try {
-        cleanupStore();
-      } finally {
-        allowAnyBackoffPolicyName(false);
-      }
+      restoreConstraint(ArchiveField.BACKOFF_POLICY);
     }
   }
 
