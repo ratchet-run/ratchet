@@ -15,6 +15,7 @@
  */
 package run.ratchet.testsuite.startup;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -22,9 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-import java.io.BufferedReader;
-import java.nio.channels.Channels;
-import java.nio.charset.StandardCharsets;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -32,6 +32,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.jboss.arquillian.container.test.api.Deployer;
 import org.jboss.arquillian.container.test.api.Deployment;
@@ -103,6 +104,7 @@ class EarDataSourceIT {
     var config = JdbcContainerExtension.getConfig();
     Path home = Path.of(System.getProperty("testsuite.server.home"));
     Path log = home.resolve("glassfish/domains/domain1/logs/server.log");
+    var rotatedBefore = rotatedLogs(log);
     long offset = Files.size(log);
     try (var db = DriverManager.getConnection(config.url(), config.username(), config.password())) {
       var before = sessions(db);
@@ -126,23 +128,32 @@ class EarDataSourceIT {
                   .pollInSameThread()
                   .atMost(Duration.ofSeconds(15))
                   .untilAsserted(() -> assertEquals(Set.of(), newSessions(db, before))),
-          () -> checkLog(log, offset));
+          () -> checkLog(log, rotatedBefore, offset));
     }
   }
 
-  private static void checkLog(Path log, long offset) throws Exception {
-    try (var channel = Files.newByteChannel(log)) {
-      assertTrue(channel.size() > offset, "Server log did not grow or rotated during the test");
-      channel.position(offset);
-      var lines = Channels.newReader(channel, StandardCharsets.UTF_8);
-      try (var reader = new BufferedReader(lines)) {
-        reader
-            .lines()
-            .filter(line -> line.contains("RAR8067"))
-            .findFirst()
-            .ifPresent(line -> fail(line));
-      }
+  // A server renames server.log to server.log_<timestamp> when it rotates the file.
+  private static List<Path> rotatedLogs(Path log) throws IOException {
+    try (var files = Files.list(log.getParent())) {
+      return files
+          .filter(file -> file.getFileName().toString().startsWith("server.log_"))
+          .sorted()
+          .toList();
     }
+  }
+
+  private static void checkLog(Path log, List<Path> rotatedBefore, long offset) throws Exception {
+    var written = new ByteArrayOutputStream();
+    for (var file : rotatedLogs(log)) {
+      if (!rotatedBefore.contains(file)) Files.copy(file, written);
+    }
+    Files.copy(log, written);
+    assertTrue(written.size() > offset, "Server log did not grow during the test");
+    new String(written.toByteArray(), (int) offset, written.size() - (int) offset, UTF_8)
+        .lines()
+        .filter(line -> line.contains("RAR8067"))
+        .findFirst()
+        .ifPresent(line -> fail(line));
   }
 
   private static Set<String> newSessions(Connection db, Set<String> before) throws SQLException {
