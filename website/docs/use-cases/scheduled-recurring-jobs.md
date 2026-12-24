@@ -12,7 +12,7 @@ The usual answer is Quartz, or a `@Scheduled` method, or a cron line on one box.
 Ratchet treats a scheduled run as what it already is: a job. It gets written to your database before it runs, claimed by exactly one node, retried on failure, and picked up again after a crash. The schedule is a row, not a thread on a single machine. If you already run Ratchet for background work, recurring work is the same engine with a cron string attached.
 
 ::: tip Verified
-The complete `MaintenanceService` and `ReportScheduler` classes compile against `ratchet-api` `0.7.0-SNAPSHOT` with Jakarta CDI and Inject. The shorter examples are excerpts. To run the jobs, deploy the beans to a Jakarta EE server with a configured store.
+The complete `MaintenanceService` and `ReportScheduler` classes compile against `ratchet-api` `0.7.0` with Jakarta CDI and Inject. The shorter examples are excerpts. To run the jobs, deploy the beans to a Jakarta EE server with a configured store.
 :::
 
 ## The declarative path: `@Recurring`

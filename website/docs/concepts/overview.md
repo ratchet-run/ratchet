@@ -359,7 +359,7 @@ Add Ratchet to your Jakarta EE application:
     <dependency>
       <groupId>run.ratchet</groupId>
       <artifactId>ratchet-bom</artifactId>
-      <version>0.6.1</version>
+      <version>0.7.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
