@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.inject.Inject;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Properties;
 import javax.naming.InitialContext;
@@ -108,9 +109,9 @@ class MariadbPoolIT extends BaseRatchetIT {
             transactions.call(
                 () -> entityManagers.getEntityManager().createNativeQuery(sql).getSingleResult());
     String version = row[0].toString();
-    boolean snapshotByDefault =
-        Runtime.Version.parse(version.split("-", 2)[0]).compareTo(Runtime.Version.parse("11.6.2"))
-            >= 0;
+    int[] number =
+        Arrays.stream(version.split("-", 2)[0].split("\\.")).mapToInt(Integer::parseInt).toArray();
+    boolean snapshotByDefault = Arrays.compare(number, new int[] {11, 6, 2}) >= 0;
     DataSource datasource = InitialContext.doLookup(pool.getProperty("datasource"));
     try (var connection = datasource.getConnection()) {
       String driver = connection.getMetaData().getDriverName();
