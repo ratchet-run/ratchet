@@ -810,7 +810,7 @@ public abstract class AbstractSqlResourcePermitClaimRaceTest {
     child.setStatus(JobStatus.FAILED);
     child.setLastError("batch retry fixture");
     UUID childId = store.create(child).getId();
-    batches.incrementFailedAtomic(parent.getId());
+    batches.incrementFailedAtomic(parent.getId(), 0L);
     assertTrue(store.transitionToPaused(parent.getId(), JobStatus.PENDING));
     var executor = Executors.newSingleThreadExecutor();
     try {

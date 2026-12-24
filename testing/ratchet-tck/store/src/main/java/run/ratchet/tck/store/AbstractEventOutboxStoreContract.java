@@ -144,7 +144,7 @@ public abstract class AbstractEventOutboxStoreContract implements JobStoreContra
                     parent,
                     JobStatus.PENDING,
                     JobStatus.SUCCEEDED,
-                    new BatchCompletion(0, 0, 0),
+                    new BatchCompletion(0, 0, 0, 0L),
                     List.of(),
                     List.of(event)))
             .committed());

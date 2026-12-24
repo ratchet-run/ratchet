@@ -25,3 +25,4 @@ V024__strip_job_tags.sql
 V025__target_missing_since.sql
 V026__recurring_overlap_policy.sql
 V027__widen_archive_tags.sql
+V028__batch_child_run_time.sql

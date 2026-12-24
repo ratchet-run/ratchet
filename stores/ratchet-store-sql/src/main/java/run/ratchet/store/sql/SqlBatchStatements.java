@@ -15,9 +15,7 @@
  */
 package run.ratchet.store.sql;
 
-import jakarta.persistence.FlushModeType;
 import jakarta.persistence.NoResultException;
-import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -30,9 +28,7 @@ import run.ratchet.api.Nullable;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
-import run.ratchet.store.internal.ManagedEntities;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.RowValues;
 
@@ -95,7 +91,7 @@ public final class SqlBatchStatements {
     String sql =
         """
         SELECT batch_id, total_items, completed_items, failed_items,
-               completion_processed, version, progress_hook, reducer, fold_claimed_at, partition_set_id, generation
+               completion_processed, version, progress_hook, reducer, fold_claimed_at, partition_set_id, generation, child_run_time_ms
         FROM scheduler_batch
         WHERE batch_id = ?
         """;
@@ -121,6 +117,7 @@ public final class SqlBatchStatements {
     batch.setFoldClaimedAt(RowValues.instantOrNull(row[8]));
     batch.setPartitionSetId(RowValues.uuidOrNull(row[9]));
     batch.setGeneration(row[10] == null ? null : ((Number) row[10]).intValue());
+    batch.setChildRunTimeMs(((Number) row[11]).longValue());
     return batch;
   }
 
@@ -164,7 +161,8 @@ public final class SqlBatchStatements {
 
   /** Reads and locks the row until the caller's transaction completes. */
   @SuppressWarnings("SqlSourceToSinkFlow")
-  public BatchProgress incrementCounterWithLock(UUID batchId, BatchCounter counter) {
+  public BatchProgress incrementCounterWithLock(
+      UUID batchId, BatchCounter counter, long durationMs) {
     try {
       String selectSql =
           """
@@ -185,10 +183,13 @@ public final class SqlBatchStatements {
             case FAILED -> BatchProgressRows.failedItems(locked) + 1;
           };
       String updateSql =
-          "UPDATE scheduler_batch SET " + counter.columnName + " = ? WHERE batch_id = ?";
+          "UPDATE scheduler_batch SET "
+              + counter.columnName
+              + " = ?, child_run_time_ms = child_run_time_ms + ? WHERE batch_id = ?";
       NativeQueries.create(ctx.em(), updateSql)
           .setParameter(1, newValue)
-          .setParameter(2, dialect.uuid(batchId))
+          .setParameter(2, durationMs)
+          .setParameter(3, dialect.uuid(batchId))
           .executeUpdate();
 
       return switch (counter) {
@@ -262,10 +263,6 @@ public final class SqlBatchStatements {
     }
   }
 
-  public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    return Optional.ofNullable(ctx.em().find(BatchMetricsEntity.class, batchId));
-  }
-
   @SuppressWarnings("SqlSourceToSinkFlow")
   public void closeBatch(UUID batchId) {
     try {
@@ -335,59 +332,5 @@ public final class SqlBatchStatements {
             .setParameter(3, BatchEntity.OPEN_TOTAL_ITEMS)
             .executeUpdate()
         > 0;
-  }
-
-  // The dialect supplies a fixed upsert statement. All metrics values are bound.
-  @SuppressWarnings("SqlSourceToSinkFlow")
-  public BatchMetricsEntity saveNativeBatchMetrics(String sql, BatchMetricsEntity metrics) {
-    // The upsert writes the saved values. Do not let the provider flush a dirty managed copy
-    // first with its own UPDATE, which would not carry the MariaDB hint.
-    Query query = NativeQueries.create(ctx.em(), sql).setFlushMode(FlushModeType.COMMIT);
-    query.setParameter(1, dialect.uuid(metrics.getBatchId()));
-    query.setParameter(2, metrics.getTotalDurationMs());
-    query.setParameter(3, metrics.getChildExecutionMs());
-    query.setParameter(4, metrics.getOverheadMs());
-    query.setParameter(5, metrics.getChildCount());
-    query.setParameter(6, metrics.getSuccessCount());
-    query.setParameter(7, metrics.getFailureCount());
-    query.setParameter(8, timestampOrNull(metrics.getStartedAt()));
-    query.setParameter(9, timestampOrNull(metrics.getCompletedAt()));
-    query.executeUpdate();
-    // Synchronize the managed counts and version even when the caller saved a separate copy.
-    BatchMetricsEntity managed =
-        ManagedEntities.refreshManaged(ctx.em(), BatchMetricsEntity.class, metrics.getBatchId());
-    return managed != null ? managed : metrics;
-  }
-
-  private static Timestamp timestampOrNull(Instant instant) {
-    return instant == null ? null : Timestamp.from(instant);
-  }
-
-  // Each dialect supplies its own clock, elapsed time, and null handling.
-  @SuppressWarnings("SqlSourceToSinkFlow")
-  public void finalizeBatchMetrics(String sql, UUID batchId) {
-    NativeQueries.create(ctx.em(), sql).setParameter(1, dialect.uuid(batchId)).executeUpdate();
-  }
-
-  public void addChildExecutionTime(UUID batchId, long durationMs) {
-    String sql =
-        """
-        UPDATE scheduler_batch_metrics
-        SET child_execution_ms = COALESCE(child_execution_ms, 0) + ?,
-            success_count = success_count + 1
-        WHERE batch_id = ?
-        """;
-    NativeQueries.create(ctx.em(), sql)
-        .setParameter(1, durationMs)
-        .setParameter(2, dialect.uuid(batchId))
-        .executeUpdate();
-  }
-
-  public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
-    NativeQueries.create(
-            ctx.em(), "UPDATE scheduler_batch_metrics SET child_count = ? WHERE batch_id = ?")
-        .setParameter(1, childCount)
-        .setParameter(2, dialect.uuid(batchId))
-        .executeUpdate();
   }
 }

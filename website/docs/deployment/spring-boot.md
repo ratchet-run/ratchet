@@ -413,8 +413,7 @@ Its PostgreSQL run exercises the same contracts, packaged application, and proce
 That application uses EclipseLink 5 / JPA 3.2 with native `Instant` support and disables
 shared entity caching for its unit. Its PostgreSQL datasource also uses `stringtype=unspecified`
 for native-query null binding, matching the Jakarta EE portability suite. Those settings are
-application-owned. Ratchet does not require weaving: batch metrics map their foreign-key
-identifier directly and do not traverse a job relationship. Persistence metadata uses class names
+application-owned. Ratchet does not require weaving. Persistence metadata uses class names
 without loading the entities, leaving optional class enhancement to the application and provider.
 That coverage does not establish support for every provider/database combination. In particular,
 the existing non-default binary UUID mappings use identifier converters whose behavior varies

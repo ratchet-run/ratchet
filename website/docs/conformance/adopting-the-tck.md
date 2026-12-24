@@ -388,6 +388,12 @@ TCK APIs.
 
 ### Store-core upgrade changes
 
+In 0.7.1, `BatchStore.incrementCompletedAtomic` and `incrementFailedAtomic` take a
+second argument, the last attempt's run time in milliseconds. Add it with the counter
+in one atomic update. Subtract the failed attempt's contribution when you reset a child.
+Include the combined time in the `JobCompletionPlan.BatchCompletion` check.
+Remove the five separate batch metrics methods and update your [ORM mappings](../deployment/rolling-upgrades.md#upgrade-from-070-to-071).
+
 0.7.0 changes `ArchiveStore`. `archiveJob` is removed; call `archiveAndDeleteJobsBatch` with one id
 instead. `archiveAndDeleteJobsBatch` takes job ids, not entities. `findJobsForArchiving` is replaced
 by `findJobIdsForArchiving(olderThan, limit)`, which returns ids. Update and recompile a store

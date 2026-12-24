@@ -40,14 +40,6 @@
         </attributes>
     </entity>
 
-    <entity class="run.ratchet.store.entity.BatchMetricsEntity">
-        <convert converter="run.ratchet.store.converter.InstantAttributeConverter" attribute-name="startedAt"/>
-        <convert converter="run.ratchet.store.converter.InstantAttributeConverter" attribute-name="completedAt"/>
-        <attributes>
-            <id name="batchId" jdbc-type-code="-2"><column name="batch_id" length="16"/></id>
-        </attributes>
-    </entity>
-
     <entity class="run.ratchet.store.entity.JobLogEntity">
         <convert converter="run.ratchet.store.converter.InstantAttributeConverter" attribute-name="ts"/>
         <attributes>

@@ -1,0 +1,1 @@
+ALTER TABLE scheduler_batch ADD COLUMN IF NOT EXISTS child_run_time_ms BIGINT NOT NULL DEFAULT 0;

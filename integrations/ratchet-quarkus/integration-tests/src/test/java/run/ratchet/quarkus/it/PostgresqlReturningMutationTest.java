@@ -74,7 +74,7 @@ class PostgresqlReturningMutationTest {
         assertEquals(2, batches.findBatchById(id).orElseThrow().getCompletedItems());
 
         managed.setCompletedItems(3);
-        assertEquals(4, batches.incrementCompletedAtomic(id).completedItems());
+        assertEquals(4, batches.incrementCompletedAtomic(id, 0L).completedItems());
         assertEquals(4, batches.findBatchById(id).orElseThrow().getCompletedItems());
       } finally {
         transaction.rollback();
@@ -82,7 +82,7 @@ class PostgresqlReturningMutationTest {
 
       assertEquals(0, batches.findBatchById(id).orElseThrow().getCompletedItems());
       assertEquals(0, cachedCompletedItems(factory, id));
-      assertEquals(1, batches.incrementCompletedAtomic(id).completedItems());
+      assertEquals(1, batches.incrementCompletedAtomic(id, 0L).completedItems());
       assertEquals(1, cachedCompletedItems(factory, id));
     } finally {
       jobs.delete(id);

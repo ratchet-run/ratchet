@@ -49,7 +49,7 @@ public interface JobTerminalStore {
    * its plan. Implementations must use one actual backing-store transaction (including one Mongo
    * ClientSession); composing independently committed calls is invalid. Batch child counters and
    * duration are incremented only by the winning primary transition. completedBatch also sets
-   * completion_processed and finalizes batch metrics in this transaction.
+   * completion_processed in this transaction.
    *
    * <p>A store implementing {@link EventOutboxStore} inserts {@code plan.outboxEvents()} in this
    * same transaction only when the primary transition commits. A notCommitted result or a stale

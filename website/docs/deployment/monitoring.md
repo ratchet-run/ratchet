@@ -46,6 +46,11 @@ Micrometer tracing bridge. A custom tracing collector with a priority above 1100
 | Metric | Type | Tags | Description |
 |--------|------|------|-------------|
 | `ratchet.jobs.started` | Counter | `type`, `priority` | Job execution attempts started |
+| `ratchet.batch.size` | Distribution summary | — | Children in each finished batch |
+| `ratchet.batch.succeeded` | Counter | — | Successful children in finished batches |
+| `ratchet.batch.failed` | Counter | — | Failed children in finished batches |
+| `ratchet.batch.elapsed` | Timer | — | Elapsed time of each finished batch |
+| `ratchet.batch.child.run` | Timer | — | Combined run time of the children in each finished batch |
 | `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully, plus one for each [successful batch](../advanced/metrics-collection.md#batch-samples) |
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, grouped by bounded exception family |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts, and of each [successful batch](../advanced/metrics-collection.md#batch-samples) |

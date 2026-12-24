@@ -47,6 +47,9 @@ import run.ratchet.spi.MetricsCollector;
  *   <li>{@code ratchet.jobs.target_missing} — counter, tagged by type
  *   <li>{@code ratchet.recurring.skipped} — counter, no tags
  *   <li>{@code ratchet.jobs.failed} — counter, tagged by type and exception family
+ *   <li>{@code ratchet.batch.size} — distribution summary
+ *   <li>{@code ratchet.batch.succeeded} and {@code ratchet.batch.failed} — child counters
+ *   <li>{@code ratchet.batch.elapsed} and {@code ratchet.batch.child.run} — timers
  *   <li>{@code ratchet.jobs.duration} — timer, tagged by type
  *   <li>{@code ratchet.store.finalization.retries} — counter, tagged by type
  *   <li>{@code ratchet.store.finalization.minimal_success} — counter, tagged by type
@@ -158,6 +161,17 @@ public class MicrometerMetricsCollector implements MetricsCollector {
       return;
     }
     counter("ratchet.recurring.skipped").increment();
+  }
+
+  @Override
+  public void batchCompleted(
+      int size, int succeeded, int failed, long elapsedMs, long childRunTimeMs) {
+    if (registry == null) return;
+    registry.summary("ratchet.batch.size").record(size);
+    counter("ratchet.batch.succeeded").increment(succeeded);
+    counter("ratchet.batch.failed").increment(failed);
+    timer("ratchet.batch.elapsed").record(Duration.ofMillis(elapsedMs));
+    timer("ratchet.batch.child.run").record(Duration.ofMillis(childRunTimeMs));
   }
 
   @Override

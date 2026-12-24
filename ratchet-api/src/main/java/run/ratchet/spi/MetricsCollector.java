@@ -43,6 +43,14 @@ public interface MetricsCollector {
   void jobCompleted(UUID jobId, JobType type, long executionTimeMs);
 
   /**
+   * Reports a committed batch, including one that failed. Cancelled batches are excluded. Divide
+   * the sum of the children's last attempt times by positive elapsed time to get the average number
+   * of children running at once.
+   */
+  default void batchCompleted(
+      int size, int succeeded, int failed, long elapsedMs, long childRunTimeMs) {}
+
+  /**
    * Called when a node gives a claimed job back because it does not have the job's class, method,
    * callback or workflow condition, as an old node does during a rolling deployment. The job has
    * not started and no attempt is charged. Also called when a finished batch stays open because

@@ -40,7 +40,7 @@ final class MysqlJobTerminalOperations
       new SqlFailedJobReset.Statements(
           """
           SELECT terminal_status, job_type, priority, business_key, timeout_sec, max_retries,
-                 execution_target, claim_seq, depends_on
+                 execution_target, claim_seq, depends_on, execution_duration_ms
           FROM scheduler_job
           WHERE job_id = ?
           FOR UPDATE
@@ -193,7 +193,7 @@ final class MysqlJobTerminalOperations
       boolean succeeded =
           markJobSucceeded(jobId, resultJson, resultType, start, end, durationMs, queueWaitMs);
       if (succeeded) {
-        batches.incrementCompletedAtomic(batchId);
+        batches.incrementCompletedAtomic(batchId, durationMs == null ? 0L : durationMs);
       }
       return succeeded;
     } catch (RuntimeException e) {
@@ -303,14 +303,23 @@ final class MysqlJobTerminalOperations
 
   @Override
   public boolean markJobFailedTerminal(
-      UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq) {
+      UUID id,
+      String terminalError,
+      int totalAttempts,
+      @Nullable Long expectedClaimSeq,
+      @Nullable Long childRunTimeMs) {
 
     return ctx.timedStoreOperation(
         "mark_failed_terminal",
         () -> {
           try {
             return markJobFailedTerminalFromStatus(
-                id, terminalError, totalAttempts, JobStatus.RUNNING, expectedClaimSeq);
+                id,
+                terminalError,
+                totalAttempts,
+                JobStatus.RUNNING,
+                expectedClaimSeq,
+                childRunTimeMs);
           } catch (RuntimeException e) {
             throw ctx.translateTransientStoreException("mark job failed terminal", e);
           }
@@ -531,15 +540,17 @@ final class MysqlJobTerminalOperations
   }
 
   @Override
-  public void decrementRetryFailures(UUID batchId, int count) {
+  public void decrementRetryFailures(UUID batchId, int count, long durationMs) {
     String sql =
         """
-        UPDATE scheduler_batch SET failed_items = GREATEST(0, failed_items - ?)
+        UPDATE scheduler_batch SET failed_items = GREATEST(0, failed_items - ?),
+        child_run_time_ms = GREATEST(0, child_run_time_ms - ?)
         WHERE batch_id = ?
         """;
     NativeQueries.create(ctx.em(), sql)
         .setParameter(1, count)
-        .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
+        .setParameter(2, durationMs)
+        .setParameter(3, UuidByteArrayConverter.toBytes(batchId))
         .executeUpdate();
   }
 
@@ -557,8 +568,22 @@ final class MysqlJobTerminalOperations
       String terminalError,
       Integer totalAttempts,
       JobStatus expectedStatus,
-      @Nullable Long expectedClaimSeq) {
+      @Nullable Long expectedClaimSeq,
+      @Nullable Long childRunTimeMs) {
 
+    String duration =
+        childRunTimeMs != null
+            ? "?"
+            : """
+            CASE WHEN q.status = 'RUNNING'
+                 THEN GREATEST(
+                     0,
+                     TIMESTAMPDIFF(
+                         MICROSECOND,
+                         COALESCE(c.execution_start_time, q.picked_at, NOW(3)),
+                         NOW(3)) DIV 1000)
+                 ELSE c.execution_duration_ms END
+            """;
     String attemptsExpression = totalAttempts == null ? "q.attempts" : "?";
     // language=MySQL
     String updateColdSql =
@@ -577,20 +602,19 @@ final class MysqlJobTerminalOperations
             c.execution_end_time =
                 CASE WHEN q.status = 'RUNNING' THEN NOW(3) ELSE c.execution_end_time END,
             c.execution_duration_ms =
-                CASE WHEN q.status = 'RUNNING'
-                     THEN GREATEST(
-                         0,
-                         TIMESTAMPDIFF(
-                             MICROSECOND,
-                             COALESCE(c.execution_start_time, q.picked_at, NOW(3)),
-                             NOW(3)) DIV 1000)
-                     ELSE c.execution_duration_ms END
+                %s
         WHERE c.job_id = ? AND c.terminal_status IS NULL AND q.status = ?
         """
-                .formatted(attemptsExpression)
+                .formatted(attemptsExpression, duration)
             + (expectedClaimSeq == null ? "" : " AND q.claim_seq = ?");
     return transitions.fail(
-        updateColdSql, id, terminalError, totalAttempts, expectedStatus, expectedClaimSeq);
+        updateColdSql,
+        id,
+        terminalError,
+        totalAttempts,
+        expectedStatus,
+        expectedClaimSeq,
+        childRunTimeMs);
   }
 
   private boolean doMarkTerminalSuccessWithResult(
@@ -651,7 +675,7 @@ final class MysqlJobTerminalOperations
 
   @Override
   public void incrementFailedBatch(UUID batchId) {
-    batches.incrementFailedAtomic(batchId);
+    batches.incrementFailedAtomic(batchId, 0L);
   }
 
   @Override

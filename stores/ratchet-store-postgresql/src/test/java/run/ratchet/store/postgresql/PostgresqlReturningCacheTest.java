@@ -96,7 +96,7 @@ class PostgresqlReturningCacheTest {
         assertQueue(emf, statements, id, true);
         em.getTransaction().begin();
         statements.clear();
-        assertEquals(1, store.incrementCompletedAtomic(id).completedItems());
+        assertEquals(1, store.incrementCompletedAtomic(id, 0L).completedItems());
         assertOneReturning(statements);
         assertBatch(emf, statements, id, 0, false);
         em.getTransaction().commit();
@@ -106,7 +106,7 @@ class PostgresqlReturningCacheTest {
 
         em.getTransaction().begin();
         statements.clear();
-        assertEquals(2, store.incrementCompletedAtomic(id).completedItems());
+        assertEquals(2, store.incrementCompletedAtomic(id, 0L).completedItems());
         assertOneReturning(statements);
         em.getTransaction().rollback();
         assertBatch(emf, statements, id, 1, true);
@@ -157,7 +157,7 @@ class PostgresqlReturningCacheTest {
         concurrent.getTransaction().commit();
 
         statements.clear();
-        assertThrows(OptimisticLockException.class, () -> store.incrementCompletedAtomic(id));
+        assertThrows(OptimisticLockException.class, () -> store.incrementCompletedAtomic(id, 0L));
         assertTrue(em.getTransaction().isActive());
         assertTrue(em.getTransaction().getRollbackOnly());
         assertTrue(statements.stream().anyMatch(sql -> sql.startsWith("update ")));
@@ -235,7 +235,7 @@ class PostgresqlReturningCacheTest {
         assertQueue(emf, statements, id, true);
         em.getTransaction().begin();
         statements.clear();
-        assertEquals(1, store.incrementCompletedAtomic(id).completedItems());
+        assertEquals(1, store.incrementCompletedAtomic(id, 0L).completedItems());
         assertOneReturning(statements);
         assertCollection(emf, statements, id, 0, false);
         em.getTransaction().commit();
@@ -245,7 +245,7 @@ class PostgresqlReturningCacheTest {
 
         em.getTransaction().begin();
         statements.clear();
-        assertEquals(2, store.incrementCompletedAtomic(id).completedItems());
+        assertEquals(2, store.incrementCompletedAtomic(id, 0L).completedItems());
         assertOneReturning(statements);
         assertCollection(emf, statements, id, 1, false);
         em.getTransaction().rollback();
@@ -280,7 +280,7 @@ class PostgresqlReturningCacheTest {
 
         em.getTransaction().begin();
         statements.clear();
-        assertEquals(1, store.incrementCompletedAtomic(id).completedItems());
+        assertEquals(1, store.incrementCompletedAtomic(id, 0L).completedItems());
         assertOneReturning(statements);
         em.getTransaction().commit();
         assertPersistedBatch(fixture, "public", id, 1);
@@ -290,7 +290,7 @@ class PostgresqlReturningCacheTest {
 
         em.getTransaction().begin();
         statements.clear();
-        assertEquals(2, store.incrementCompletedAtomic(id).completedItems());
+        assertEquals(2, store.incrementCompletedAtomic(id, 0L).completedItems());
         assertOneReturning(statements);
         em.getTransaction().rollback();
         assertPersistedBatch(fixture, "public", id, 1);
@@ -328,7 +328,7 @@ class PostgresqlReturningCacheTest {
 
         em.getTransaction().begin();
         statements.clear();
-        assertEquals(1, store.incrementCompletedAtomic(id).completedItems());
+        assertEquals(1, store.incrementCompletedAtomic(id, 0L).completedItems());
         assertOneReturning(statements);
         em.getTransaction().commit();
         assertPersistedBatch(fixture, EARLIER_SCHEMA, id, 1);
@@ -341,7 +341,7 @@ class PostgresqlReturningCacheTest {
             .setParameter(1, "public," + EARLIER_SCHEMA)
             .getSingleResult();
         statements.clear();
-        assertEquals(1, store.incrementCompletedAtomic(id).completedItems());
+        assertEquals(1, store.incrementCompletedAtomic(id, 0L).completedItems());
         assertOneReturning(statements);
         em.getTransaction().commit();
         assertPersistedBatch(fixture, EARLIER_SCHEMA, id, 1);

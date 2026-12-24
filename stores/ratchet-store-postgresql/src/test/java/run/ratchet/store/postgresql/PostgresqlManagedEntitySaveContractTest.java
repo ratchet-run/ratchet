@@ -17,7 +17,6 @@ package run.ratchet.store.postgresql;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.UUID;
 import org.hibernate.cfg.AvailableSettings;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import run.ratchet.tck.store.AbstractJpaManagedEntitySaveContract;
@@ -49,10 +48,5 @@ class PostgresqlManagedEntitySaveContractTest extends AbstractJpaManagedEntitySa
   @Override
   protected boolean recordsStatements() {
     return true;
-  }
-
-  @Override
-  protected Object batchIdParam(UUID id) {
-    return new PostgresqlDialectTestSupport().jobIdParam(id);
   }
 }

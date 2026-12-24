@@ -277,6 +277,9 @@ final class AttemptTimeout {
 
     // A terminal timeout charges the attempt in the completion write.
     job.setAttempts(newAttempts);
+    if (job.getJobType() == JobExecutionType.BATCH_CHILD) {
+      job.setExecutionDurationMs(observedElapsedTime.toMillis());
+    }
     job.setLastError(sanitizedError);
     TerminalTimeoutTransition outcome =
         effects.terminalHardTimeoutTransition(

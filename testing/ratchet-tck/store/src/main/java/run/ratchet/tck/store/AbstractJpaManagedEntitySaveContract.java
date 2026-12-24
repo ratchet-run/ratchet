@@ -19,16 +19,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 
@@ -39,10 +36,6 @@ public abstract class AbstractJpaManagedEntitySaveContract {
   /** Returns the fixture shared by all store calls in a scenario. */
   protected abstract JpaContainerFixture fixture();
 
-  /** Binds the batch id for a native query using the store's UUID representation. */
-  protected abstract Object batchIdParam(UUID id);
-
-  /** Returns whether the fixture registers the SQL recorder. */
   protected boolean recordsStatements() {
     return false;
   }
@@ -60,66 +53,6 @@ public abstract class AbstractJpaManagedEntitySaveContract {
   @AfterEach
   void cleanStore() {
     fixture().cleanupStore();
-  }
-
-  @Test
-  void metricsSavedFromTheLoadedInstanceStayCurrent() {
-    var id = seedMetrics();
-    var batches = fixture().batchStore();
-    fixture()
-        .runInTransaction(
-            () -> {
-              var loaded = batches.findBatchMetrics(id).orElseThrow();
-              loaded.setSuccessCount(1);
-              loaded.setFailureCount(1);
-              var saved = new ArrayList<BatchMetricsEntity>();
-              var statements = capture(() -> saved.add(batches.saveBatchMetrics(loaded)));
-              verifyMetrics(id, loaded);
-              if (recordsStatements()) {
-                assertTrue(
-                    statements.stream()
-                        .noneMatch(sql -> sql.startsWith("update scheduler_batch_metrics")),
-                    statements::toString);
-              }
-              assertSame(loaded, saved.get(0));
-              changeAndFlush(loaded);
-            });
-    assertCounts(batches.findBatchMetrics(id).orElseThrow(), 2, 1);
-  }
-
-  @Test
-  void metricsSavedFromASeparateCopyUpdateTheManagedInstance() {
-    var id = seedMetrics();
-    var batches = fixture().batchStore();
-    fixture()
-        .runInTransaction(
-            () -> {
-              var loaded = batches.findBatchMetrics(id).orElseThrow();
-              var copy = metrics(id, 1, 1);
-              var saved = batches.saveBatchMetrics(copy);
-              verifyMetrics(id, loaded);
-              assertSame(loaded, saved);
-              changeAndFlush(loaded);
-            });
-    assertCounts(batches.findBatchMetrics(id).orElseThrow(), 2, 1);
-  }
-
-  @Test
-  void metricsSavedWithNothingManagedReadNothingBack() {
-    var id = seedMetrics();
-    var batches = fixture().batchStore();
-    fixture()
-        .runInTransaction(
-            () -> {
-              var copy = metrics(id, 1, 1);
-              var statements = capture(() -> batches.saveBatchMetrics(copy));
-              assertStatementCount(statements, "scheduler_batch_metrics", 1);
-              var found = batches.findBatchMetrics(id).orElseThrow();
-              assertEquals(BatchMetricsEntity.class, found.getClass());
-              var em = fixture().currentEntityManager();
-              assertTrue(em.getEntityManagerFactory().getPersistenceUnitUtil().isLoaded(found));
-              assertCounts(found, 1, 1);
-            });
   }
 
   @Test
@@ -158,7 +91,17 @@ public abstract class AbstractJpaManagedEntitySaveContract {
               var em = fixture().currentEntityManager();
               var managed = audit.findLatestExecution(jobId).orElseThrow();
               managed.markSucceeded(copy.getEndedAt());
-              var saved = audit.saveExecution(managed);
+              var writes = new ArrayList<JobExecutionEntity>();
+              var statements = capture(() -> writes.add(audit.saveExecution(managed)));
+              if (recordsStatements()) {
+                assertEquals(
+                    1L,
+                    statements.stream()
+                        .filter(sql -> sql.startsWith("update scheduler_job_execution"))
+                        .count(),
+                    statements::toString);
+              }
+              var saved = writes.get(0);
               assertTrue(em.contains(managed));
               assertSame(managed, saved);
               assertEquals(
@@ -183,46 +126,6 @@ public abstract class AbstractJpaManagedEntitySaveContract {
     assertEquals(
         ExecutionStatus.SUCCEEDED,
         audit.findLatestExecution(copy.getJobId()).orElseThrow().getStatus());
-  }
-
-  private UUID seedMetrics() {
-    var id = fixture().store().create(fixture().newBatchParentJob()).getId();
-    fixture().persistBatch(id, 3);
-    fixture().batchStore().saveBatchMetrics(metrics(id, 0, 0));
-    return id;
-  }
-
-  private static BatchMetricsEntity metrics(UUID id, int successes, int failures) {
-    var metrics = new BatchMetricsEntity();
-    metrics.setBatchId(id);
-    metrics.setChildCount(3);
-    metrics.setStartedAt(Instant.now());
-    metrics.setSuccessCount(successes);
-    metrics.setFailureCount(failures);
-    return metrics;
-  }
-
-  private void verifyMetrics(UUID id, BatchMetricsEntity loaded) {
-    var em = fixture().currentEntityManager();
-    var found = fixture().batchStore().findBatchMetrics(id).orElseThrow();
-    assertSame(loaded, found);
-    assertCounts(found, 1, 1);
-    var version =
-        (Number)
-            em.createNativeQuery("SELECT version FROM scheduler_batch_metrics WHERE batch_id = ?")
-                .setParameter(1, batchIdParam(id))
-                .getSingleResult();
-    assertEquals(version.intValue(), found.getVersion());
-  }
-
-  private void changeAndFlush(BatchMetricsEntity loaded) {
-    loaded.setSuccessCount(2);
-    fixture().currentEntityManager().flush();
-  }
-
-  private static void assertCounts(BatchMetricsEntity metrics, int successes, int failures) {
-    assertEquals(successes, metrics.getSuccessCount());
-    assertEquals(failures, metrics.getFailureCount());
   }
 
   private JobExecutionEntity seedExecutionAndMakeSucceededCopy() {

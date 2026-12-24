@@ -994,6 +994,8 @@ class JobTaskTest {
             any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
         .thenAnswer(
             invocation -> {
+              Assertions.assertNotNull(
+                  invocation.getArgument(0, JobEntity.class).getExecutionDurationMs());
               parentAtFailureWrite.set(invocation.getArgument(0, JobEntity.class).getDependsOn());
               return true;
             });

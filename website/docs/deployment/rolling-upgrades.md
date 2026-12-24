@@ -128,6 +128,24 @@ The check does not protect you in the cases below. Keep old nodes stopped yourse
 - the old node runs Ratchet 0.6.1 or earlier, unless it is on Spring Boot or Micronaut with
   `ratchet.schema.auto-migrate=false`
 
+## Upgrade from 0.7.0 to 0.7.1
+
+Run the migration for your SQL store before starting a 0.7.1 worker. MySQL V034,
+PostgreSQL V028, Oracle V030 and SQL Server V031 add `scheduler_batch.child_run_time_ms`.
+The default is zero. Keep `scheduler_batch_metrics` in place. An older node that is
+already running can still finish children because it can update that table and omit
+the new column. **Where Ratchet checks the schema at startup, an older node cannot
+restart after migration.** Replace it with a 0.7.1 node.
+
+MongoDB needs no backfill. A missing field counts as zero. On every store, the combined
+child run time can be too low for batches in progress during the upgrade. Older workers
+count finished children without adding their run time.
+
+Remove `run.ratchet.store.entity.BatchMetricsEntity` from `persistence.xml` and any ORM
+mapping files you maintain. Ratchet supplies the updated mappings. Custom stores must
+add the final attempt time to each batch counter update and subtract it on replay.
+See [batch samples](../advanced/metrics-collection.md#batch-samples) for the new metrics.
+
 ## Upgrade from 0.5.0 to 0.6.0
 
 **Schedule downtime for every store, including MongoDB.** A 0.5.0 worker can still be executing

@@ -18,6 +18,7 @@ package run.ratchet.store.postgresql;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.UUID;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractTransactionalCompletionStoreContract;
@@ -71,6 +72,11 @@ class PostgresqlTransactionalCompletionStoreContractTest
         timeout,
         ((Number) waiter).intValue(),
         ((Number) holder).intValue());
+  }
+
+  @Test
+  void batchChildCompletionStatementCounts() {
+    assertBatchChildStatementCounts(6, 6);
   }
 
   @Override

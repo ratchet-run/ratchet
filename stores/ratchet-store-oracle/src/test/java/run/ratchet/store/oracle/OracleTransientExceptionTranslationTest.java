@@ -472,7 +472,7 @@ class OracleTransientExceptionTranslationTest {
 
     assertThrows(
         RatchetTransientStoreException.class,
-        () -> terminals.markJobFailedTerminal(JOB_ID, "boom", 1, null));
+        () -> terminals.markJobFailedTerminal(JOB_ID, "boom", 1, null, null));
   }
 
   @Test

@@ -1082,6 +1082,45 @@ public abstract class AbstractTransactionalCompletionStoreContract
     }
   }
 
+  protected final void assertBatchChildStatementCounts(int success, int failure) {
+    var parentId = persist(newBatchParentJob()).getId();
+    persistBatch(parentId, 2);
+    for (var status : List.of(JobStatus.SUCCEEDED, JobStatus.FAILED)) {
+      var child = newPendingJob();
+      child.setJobType(JobExecutionType.BATCH_CHILD);
+      child.setDependsOn(parentId);
+      var id = persist(child).getId();
+      assertTrue(store().tryPickUpJob(id, "completion-node"));
+      var claimed = store().findById(id).orElseThrow();
+      var end = Instant.now();
+      var plan =
+          new JobCompletionPlan(
+              id,
+              JobStatus.RUNNING,
+              status,
+              null,
+              null,
+              status == JobStatus.FAILED ? "failure" : null,
+              claimed.getAttempts(),
+              end.minusMillis(25),
+              end,
+              25L,
+              0L,
+              parentId,
+              null,
+              List.of(),
+              claimed.getClaimSeq(),
+              null,
+              List.of(),
+              null,
+              null);
+
+      int statements =
+          countStoreStatements(() -> assertTrue(store().commitCompletion(plan).committed()));
+      assertEquals(status == JobStatus.SUCCEEDED ? success : failure, statements, status.name());
+    }
+  }
+
   private JobEntity runningJob() {
     JobEntity job = persist(newPendingJob());
     assertTrue(store().tryPickUpJob(job.getId(), "completion-node"));

@@ -74,10 +74,10 @@ class RatchetEntityLoadingTest {
       transform.setAccessible(true);
       PersistenceUnitInfo view = (PersistenceUnitInfo) transform.invoke(null, null, original);
       assertThat(view.getManagedClassNames())
-          .hasSize(16)
+          .hasSize(15)
           .contains(
               "example.HostEntity",
-              "run.ratchet.store.entity.BatchMetricsEntity",
+              "run.ratchet.store.entity.BatchEntity",
               "run.ratchet.store.converter.JobPayloadConverter");
       assertThat(view.getMappingFileNames()).containsExactly("application-orm.xml");
     }

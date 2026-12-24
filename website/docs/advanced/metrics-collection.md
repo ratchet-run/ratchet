@@ -81,6 +81,11 @@ The Micrometer adapter publishes the following meters:
 | Metric Name | Type | Tags | Description |
 |-------------|------|------|-------------|
 | `ratchet.jobs.started` | Counter | `type`, `priority` | Job execution attempts started |
+| `ratchet.batch.size` | Distribution summary | — | Children in each finished batch |
+| `ratchet.batch.succeeded` | Counter | — | Successful children in finished batches |
+| `ratchet.batch.failed` | Counter | — | Failed children in finished batches |
+| `ratchet.batch.elapsed` | Timer | — | Elapsed time of each finished batch |
+| `ratchet.batch.child.run` | Timer | — | Combined run time of the children in each finished batch |
 | `ratchet.jobs.completed` | Counter | `type` | Job execution attempts completed successfully, plus one for each [successful batch](#batch-samples) |
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, classified as `TRANSIENT`, `TIMEOUT`, `VALIDATION`, `BUSINESS`, or `UNKNOWN` |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts, and of each [successful batch](#batch-samples) |
@@ -136,7 +141,16 @@ The gauge covers only jobs that have succeeded. If no job succeeds for an hour, 
 
 #### Batch Samples
 
-A successful batch adds one sample of its own to `ratchet.jobs.completed` and `ratchet.jobs.duration`. The sample uses `type=BATCH`, the same as the items in the batch. Its duration is the time from creating the batch to its completion. That includes time in the queue, retries and pauses, so it is often much longer than the time for one item. An empty batch records 0. A failed batch adds no sample.
+After a successful or failed batch commits, `MetricsCollector.batchCompleted` receives its size,
+success and failure counts, elapsed milliseconds and combined child run time in milliseconds.
+Cancelled batches produce no sample. Each child contributes only its final attempt, including
+a failure or hard timeout. Orphan recovery, signal timeouts and cancelled children contribute zero.
+
+Divide combined child run time by elapsed time when elapsed time is positive. The result is the
+average number of children running at once. For example, 12 seconds of child work in a batch
+that took 4 seconds gives an average of 3.
+
+A successful batch adds one sample of its own to `ratchet.jobs.completed` and `ratchet.jobs.duration`. The sample uses `type=BATCH`, the same as the items in the batch. Its duration is the time from creating the batch to its completion. That includes time in the queue, retries and pauses, so it is often much longer than the time for one item. An empty batch records 0. A failed batch adds no sample to these two job meters.
 
 A batch does not run itself, so it never adds to `ratchet.jobs.started`. Do not subtract `ratchet.jobs.completed` from `ratchet.jobs.started` to count running jobs.
 

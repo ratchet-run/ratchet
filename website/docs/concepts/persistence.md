@@ -297,7 +297,7 @@ resource limits, and archived jobs.
     </div>
     <div class="docs-diagram-card">
       <strong>scheduler_batch_metrics</strong>
-      <small>Batch progress counters.</small>
+      <small>Reserved for older workers.</small>
     </div>
     <div class="docs-diagram-card">
       <strong>scheduler_workflow_condition</strong>

@@ -27,11 +27,10 @@ import run.ratchet.store.dto.BatchCreation;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 
 /**
- * Batch lifecycle, progress tracking, and metrics operations.
+ * Batch lifecycle, progress tracking, and child run time.
  *
  * <p>A batch saved with {@link BatchEntity#OPEN_TOTAL_ITEMS} is open. Children may finish before it
  * is sealed. The caller never adds that many children, so the counters cannot reach the total:
@@ -41,12 +40,6 @@ import run.ratchet.store.entity.JobEntity;
  * submission fails while the batch is open, the caller rolls back or cancels the parent without
  * sealing. If submission stops and leaves the batch open, recovery changes the size to {@link
  * BatchEntity#ABANDONED_TOTAL_ITEMS}, which prevents a late seal, and then cancels the parent.
- *
- * <p>Metrics rows are keyed by the batch parent job id. Increment methods are atomic and are no-ops
- * when the metrics row does not exist. Finalization is idempotent: the first call records {@code
- * completedAt}, derives total duration from {@code startedAt}, and derives overhead as {@code
- * totalDurationMs - childExecutionMs}; later calls must leave those finalized values unchanged.
- * Unknown batch ids are ignored by finalization.
  *
  * <p>Pausing or resuming children increments the job version ({@link JobEntity#getVersion()}) of
  * each child it changes, so a save of a child read before it fails its version check.
@@ -137,16 +130,16 @@ public interface BatchStore {
   Optional<BatchEntity> findBatchById(UUID batchId);
 
   /**
-   * Atomically increments the completed-child counter and returns the post-update snapshot.
-   * Transaction attribute: {@code REQUIRED}.
+   * Atomically increments the completed-child counter and adds the last attempt's run time. Returns
+   * the post-update snapshot. Transaction attribute: {@code REQUIRED}.
    */
-  BatchProgress incrementCompletedAtomic(UUID batchId);
+  BatchProgress incrementCompletedAtomic(UUID batchId, long durationMs);
 
   /**
-   * Atomically increments the failed-child counter and returns the post-update snapshot.
-   * Transaction attribute: {@code REQUIRED}.
+   * Atomically increments the failed-child counter and adds the last attempt's run time. Returns
+   * the post-update snapshot. Transaction attribute: {@code REQUIRED}.
    */
-  BatchProgress incrementFailedAtomic(UUID batchId);
+  BatchProgress incrementFailedAtomic(UUID batchId, long durationMs);
 
   /**
    * Marks a batch as completion-processed when all children are terminal.
@@ -206,48 +199,4 @@ public interface BatchStore {
    *     <p>Transaction attribute: {@code REQUIRED}.
    */
   boolean updateBatchTotalItems(UUID batchId, int totalItems);
-
-  /**
-   * Persists batch metrics. Transaction attribute: {@code REQUIRED}.
-   *
-   * @param metrics metrics row to persist; never {@code null}
-   * @return persisted metrics (with generated identifiers populated); never {@code null}
-   */
-  BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics);
-
-  /**
-   * Finds metrics for one batch. Transaction attribute: {@code SUPPORTS}.
-   *
-   * @param batchId batch parent job id; never {@code null}
-   * @return matching metrics row, or {@link Optional#empty()} when the batch has no metrics row
-   */
-  Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId);
-
-  /**
-   * Adds one successful child execution duration and increments the success count.
-   *
-   * <p>Unknown batch ids are ignored. Transaction attribute: {@code REQUIRED}.
-   *
-   * @param batchId batch parent job id whose metrics are being updated; never {@code null}
-   * @param durationMs child execution duration in milliseconds; must be non-negative
-   */
-  void addChildExecutionTime(UUID batchId, long durationMs);
-
-  /**
-   * Finalizes metrics for a completed batch exactly once.
-   *
-   * <p>Unknown batch ids are ignored. Repeated calls after {@code completedAt} is set must not
-   * recalculate completion time, duration, or overhead. Transaction attribute: {@code REQUIRED}.
-   *
-   * @param batchId batch parent job id to finalize; never {@code null}
-   */
-  void finalizeBatchMetrics(UUID batchId);
-
-  /**
-   * Updates the expected child count. Transaction attribute: {@code REQUIRED}.
-   *
-   * @param batchId batch parent job id; never {@code null}
-   * @param childCount expected child count to persist; must be non-negative
-   */
-  void updateBatchMetricsChildCount(UUID batchId, int childCount);
 }

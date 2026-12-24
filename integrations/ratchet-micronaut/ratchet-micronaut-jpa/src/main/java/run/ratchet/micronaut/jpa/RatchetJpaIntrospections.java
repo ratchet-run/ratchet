@@ -18,7 +18,6 @@ package run.ratchet.micronaut.jpa;
 import io.micronaut.core.annotation.Introspected;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobLogEntity;
@@ -36,7 +35,6 @@ import run.ratchet.store.entity.WorkflowConditionEntity;
     classes = {
       ArchivedJobEntity.class,
       BatchEntity.class,
-      BatchMetricsEntity.class,
       JobEntity.class,
       JobExecutionEntity.class,
       JobLogEntity.class,

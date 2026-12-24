@@ -49,11 +49,11 @@ import run.ratchet.store.dto.OutboxEventType;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.BatchStore;
-import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.RecurringClaim;
 import run.ratchet.store.spi.RecurringExecutionPlan;
 import run.ratchet.store.spi.RecurringJobDefinition;
 import run.ratchet.store.spi.TagStore;
+import run.ratchet.store.sql.SqlOperations.Lifecycle;
 import run.ratchet.store.util.RowValues;
 
 class DialectSqlSnapshotTest {
@@ -318,7 +318,7 @@ class DialectSqlSnapshotTest {
     var trace = new StringBuilder();
     var em = mock(EntityManager.class);
     when(em.createNativeQuery(anyString())).thenAnswer(call -> query(trace, call.getArgument(0)));
-    var store = mock(JobStore.class);
+    var store = mock(Lifecycle.class);
     var batches = mock(BatchStore.class);
     when(store.markJobSucceeded(eq(JOB), any(), any(), any(), any(), any(), any()))
         .thenReturn(true);
@@ -361,7 +361,7 @@ class DialectSqlSnapshotTest {
             0L,
             0L,
             null,
-            new JobCompletionPlan.BatchCompletion(1, 1, 0),
+            new JobCompletionPlan.BatchCompletion(1, 1, 0, 0L),
             List.of(dependency),
             7L,
             1,
@@ -435,7 +435,7 @@ class DialectSqlSnapshotTest {
                 return List.<Object[]>of(new Object[] {job ? "RUNNING" : "WAITING", 1, NOW, 1, 7L});
               }
               if (sql.startsWith("SELECT total_items"))
-                return List.<Object[]>of(new Object[] {1, 1, 0, 0});
+                return List.<Object[]>of(new Object[] {1, 1, 0, 0, 0L});
               return List.of();
             });
     return query;

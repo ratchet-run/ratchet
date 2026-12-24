@@ -29,6 +29,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.tck.store.AbstractJobRetryStoreContract;
@@ -37,6 +38,29 @@ import run.ratchet.tck.store.AbstractJobRetryStoreContract;
 class MongoJobRetryStoreContractTest extends AbstractJobRetryStoreContract {
 
   private static final MongoTestFixture fixture = new MongoTestFixture();
+
+  @Test
+  void retryMaterializesMissingBatchCounters() {
+    var id = persist(newBatchParentJob()).getId();
+    persistBatch(id, 2);
+    var child = newPendingJob();
+    child.setJobType(JobExecutionType.BATCH_CHILD);
+    child.setDependsOn(id);
+    child.setStatus(JobStatus.FAILED);
+    var saved = persist(child);
+    var batches = fixture.database().getCollection("scheduler_batch");
+    batches.updateOne(
+        eq("_id", id),
+        combine(unset("failed_items"), unset("child_run_time_ms"), unset("version")));
+
+    assertTrue(store().resetFailedToPending(saved.getId()));
+
+    var batch = batches.find(eq("_id", id)).first();
+    assertNotNull(batch);
+    assertEquals(0, batch.getInteger("failed_items"));
+    assertEquals(0L, batch.getLong("child_run_time_ms"));
+    assertEquals(1, batch.getInteger("version"));
+  }
 
   @Test
   void signalTimeoutRetryMaterializesMissingCountersOnLegacyWaitingJob() {

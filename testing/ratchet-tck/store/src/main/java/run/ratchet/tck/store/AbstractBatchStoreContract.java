@@ -46,7 +46,6 @@ import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.BatchCreation;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
@@ -476,11 +475,12 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   void closeBatchPreservesFailuresAndRemovesItFromRecovery() {
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), 3);
-    batchStore().incrementFailedAtomic(parent.getId());
-    batchStore().incrementCompletedAtomic(parent.getId());
+    batchStore().incrementFailedAtomic(parent.getId(), 0L);
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
     batchStore().closeBatch(parent.getId());
     var batch = batchStore().findBatchById(parent.getId()).orElseThrow();
     assertEquals(1, batch.getFailedItems());
+    assertEquals(0L, batch.getChildRunTimeMs());
     assertEquals(1, batch.getCompletedItems());
     assertTrue(batch.getCompletionProcessed());
     assertFalse(batchStore().findRecoverableBatchIds(null, 100).contains(parent.getId()));
@@ -533,7 +533,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), 2);
 
-    var progress = batchStore().incrementCompletedAtomic(parent.getId());
+    var progress = batchStore().incrementCompletedAtomic(parent.getId(), 0L);
 
     assertEquals(2, progress.totalItems());
     assertEquals(1, progress.completedItems());
@@ -561,6 +561,8 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
                 100L,
                 parent.getId());
 
+    assertEquals(
+        5000L, batchStore().findBatchById(parent.getId()).orElseThrow().getChildRunTimeMs());
     assertTrue(marked, "markJobSucceededAndUpdateBatch should return true for a running job");
     // Job-side transition is verified through the mandatory core read, so the atomic terminal
     // move is pinned regardless of how the batch counters are exposed.
@@ -577,7 +579,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     for (int i = 0; i < 5; i++) {
       UUID id = persist(newBatchParentJob()).getId();
       persistBatch(id, 1);
-      batchStore().incrementCompletedAtomic(id);
+      batchStore().incrementCompletedAtomic(id, 0L);
       finished.add(id);
     }
     UUID open = persist(newBatchParentJob()).getId();
@@ -585,9 +587,9 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     UUID processed = persist(newBatchParentJob()).getId();
     persistBatch(open, BatchEntity.OPEN_TOTAL_ITEMS);
     persistBatch(unfinished, 2);
-    batchStore().incrementFailedAtomic(unfinished);
+    batchStore().incrementFailedAtomic(unfinished, 0L);
     persistBatch(processed, 1);
-    batchStore().incrementCompletedAtomic(processed);
+    batchStore().incrementCompletedAtomic(processed, 0L);
     assertTrue(batchStore().markBatchCompleteIfReady(processed));
 
     Set<UUID> created = new HashSet<>(finished);
@@ -618,8 +620,8 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   void findRecoverableBatchIds_exposesUnprocessedCompletedBatches() {
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), 2);
-    batchStore().incrementCompletedAtomic(parent.getId());
-    batchStore().incrementCompletedAtomic(parent.getId());
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
 
     List<UUID> recoverable = batchStore().findRecoverableBatchIds(null, 10);
 
@@ -636,8 +638,8 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   void markBatchCompleteIfReady_isIdempotent_andLeavesRecoverableSet() {
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), 2);
-    batchStore().incrementCompletedAtomic(parent.getId());
-    batchStore().incrementCompletedAtomic(parent.getId());
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
 
     // First finalization wins and flips completion_processed -> TRUE.
     assertTrue(batchStore().markBatchCompleteIfReady(parent.getId()));
@@ -658,7 +660,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), 2);
 
-    var progress = batchStore().incrementFailedAtomic(parent.getId());
+    var progress = batchStore().incrementFailedAtomic(parent.getId(), 0L);
 
     assertEquals(2, progress.totalItems());
     assertEquals(0, progress.completedItems());
@@ -669,7 +671,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   void incrementCompletedAtomic_unknownBatch_throwsIllegalStateException() {
     assertThrows(
         IllegalStateException.class,
-        () -> batchStore().incrementCompletedAtomic(new UUID(0L, Long.MAX_VALUE)),
+        () -> batchStore().incrementCompletedAtomic(new UUID(0L, Long.MAX_VALUE), 0L),
         "Missing batch increments should fail with the BatchStore contract exception");
   }
 
@@ -681,11 +683,12 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
 
     Runnable[] tasks = new Runnable[threadCount];
     for (int i = 0; i < threadCount; i++) {
-      tasks[i] = () -> batchStore().incrementCompletedAtomic(parent.getId());
+      tasks[i] = () -> batchStore().incrementCompletedAtomic(parent.getId(), 11L);
     }
     ConcurrentTestRunner.runAll(Duration.ofSeconds(10), tasks);
 
     var batch = batchStore().findBatchById(parent.getId()).orElseThrow();
+    assertEquals(threadCount * 11L, batch.getChildRunTimeMs());
     assertEquals(
         threadCount,
         batch.getCompletedItems(),
@@ -696,7 +699,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   void markBatchCompleteIfReady_returnsFalseWhenIncomplete() {
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), 3);
-    batchStore().incrementCompletedAtomic(parent.getId());
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
 
     boolean ready = batchStore().markBatchCompleteIfReady(parent.getId());
 
@@ -718,8 +721,8 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
 
     // The scan must not see the batch before a child has finished, or after one has.
     assertFalse(batchStore().findRecoverableBatchIds(null, 10).contains(parent.getId()));
-    batchStore().incrementCompletedAtomic(parent.getId());
-    batchStore().incrementFailedAtomic(parent.getId());
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
+    batchStore().incrementFailedAtomic(parent.getId(), 0L);
 
     assertFalse(
         batchStore().markBatchCompleteIfReady(parent.getId()),
@@ -736,7 +739,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   void updateBatchTotalItems_sealsAnOpenBatchAndKeepsTheCounts() {
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), BatchEntity.OPEN_TOTAL_ITEMS);
-    batchStore().incrementCompletedAtomic(parent.getId());
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
 
     assertTrue(batchStore().updateBatchTotalItems(parent.getId(), 2));
 
@@ -745,7 +748,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     assertEquals(2, batch.getTotalItems());
     assertEquals(1, batch.getCompletedItems());
     assertFalse(batchStore().markBatchCompleteIfReady(parent.getId()), "One child is unfinished");
-    batchStore().incrementCompletedAtomic(parent.getId());
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
     assertTrue(batchStore().markBatchCompleteIfReady(parent.getId()));
   }
 
@@ -753,8 +756,8 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   void updateBatchTotalItems_whenEveryChildHasFinished_makesTheBatchReady() {
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), BatchEntity.OPEN_TOTAL_ITEMS);
-    batchStore().incrementCompletedAtomic(parent.getId());
-    batchStore().incrementFailedAtomic(parent.getId());
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
+    batchStore().incrementFailedAtomic(parent.getId(), 0L);
 
     assertTrue(batchStore().updateBatchTotalItems(parent.getId(), 2));
 
@@ -787,7 +790,7 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
   void openBatchThatIsCancelledPartWay_isClosedAndNeverBecomesReady() {
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), BatchEntity.OPEN_TOTAL_ITEMS);
-    batchStore().incrementCompletedAtomic(parent.getId());
+    batchStore().incrementCompletedAtomic(parent.getId(), 0L);
     var unfinished = cascadeChild(parent.getId(), JobStatus.PENDING);
 
     assertEquals(1, batchStore().cancelBatchChildren(parent.getId()));
@@ -797,200 +800,22 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     var batch = batchStore().findBatchById(parent.getId()).orElseThrow();
     assertEquals(1, batch.getCompletedItems());
     assertEquals(1, batch.getFailedItems());
+    assertEquals(0L, batch.getChildRunTimeMs());
     assertFalse(batchStore().findRecoverableBatchIds(null, 10).contains(parent.getId()));
     assertFalse(batchStore().markBatchCompleteIfReady(parent.getId()));
   }
 
   @Test
-  void saveBatchMetrics_andFindByBatchId() {
-    var parent = persist(newBatchParentJob());
-    persistBatch(parent.getId(), 3);
-
-    BatchMetricsEntity metrics = new BatchMetricsEntity();
-    metrics.setBatchId(parent.getId());
-    metrics.setChildCount(0);
-    metrics.setSuccessCount(0);
-    metrics.setFailureCount(0);
-    metrics.setStartedAt(Instant.now());
-
-    batchStore().saveBatchMetrics(metrics);
-
-    var found = batchStore().findBatchMetrics(parent.getId());
-    assertTrue(found.isPresent(), "findBatchMetrics should return the persisted metrics");
-    assertEquals(parent.getId(), found.get().getBatchId());
-  }
-
-  @Test
-  void addChildExecutionTime_accumulates() {
-    var parent = persist(newBatchParentJob());
-    persistBatch(parent.getId(), 3);
-
-    BatchMetricsEntity metrics = new BatchMetricsEntity();
-    metrics.setBatchId(parent.getId());
-    metrics.setChildCount(0);
-    metrics.setSuccessCount(0);
-    metrics.setFailureCount(0);
-    metrics.setStartedAt(Instant.now());
-
-    batchStore().saveBatchMetrics(metrics);
-
-    batchStore().addChildExecutionTime(parent.getId(), 100L);
-    batchStore().addChildExecutionTime(parent.getId(), 250L);
-
-    var found = batchStore().findBatchMetrics(parent.getId());
-    assertTrue(found.isPresent(), "Metrics should still exist after adding execution times");
-    assertEquals(
-        350L,
-        found.get().getChildExecutionMs(),
-        "childExecutionMs should accumulate both additions");
-  }
-
-  @Test
-  void findBatchMetrics_unknownBatch_returnsEmpty() {
-    var result = batchStore().findBatchMetrics(new UUID(0L, Long.MAX_VALUE));
-
-    assertTrue(result.isEmpty(), "findBatchMetrics for unknown batch should return empty");
-  }
-
-  @Test
-  void finalizeBatchMetrics_setsCompletionFields() {
-    var parent = persist(newBatchParentJob());
-    persistBatch(parent.getId(), 2);
-
-    BatchMetricsEntity metrics = newMetrics(parent.getId());
-    batchStore().saveBatchMetrics(metrics);
-
-    batchStore().finalizeBatchMetrics(parent.getId());
-
-    var found = batchStore().findBatchMetrics(parent.getId()).orElseThrow();
-    assertNotNull(found.getCompletedAt(), "finalizeBatchMetrics should set completedAt");
-  }
-
-  @Test
-  void finalizeBatchMetrics_preservesSubSecondPrecision() {
-    var parent = persist(newBatchParentJob());
-    persistBatch(parent.getId(), 1);
-
-    BatchMetricsEntity metrics = newMetrics(parent.getId());
-    metrics.setStartedAt(Instant.now().minusMillis(1_500));
-    batchStore().saveBatchMetrics(metrics);
-    batchStore().addChildExecutionTime(parent.getId(), 250L);
-
-    batchStore().finalizeBatchMetrics(parent.getId());
-
-    var found = batchStore().findBatchMetrics(parent.getId()).orElseThrow();
-    assertTrue(
-        found.getTotalDurationMs() >= 1_200L,
-        "finalizeBatchMetrics should preserve elapsed milliseconds, not truncate to seconds");
-    assertEquals(
-        found.getTotalDurationMs() - 250L,
-        found.getOverheadMs(),
-        "overheadMs should be totalDurationMs minus accumulated child execution time");
-  }
-
-  @Test
-  void finalizeBatchMetrics_isIdempotent() {
-    var parent = persist(newBatchParentJob());
-    persistBatch(parent.getId(), 1);
-
-    BatchMetricsEntity metrics = newMetrics(parent.getId());
-    metrics.setStartedAt(Instant.now().minusSeconds(5));
-    batchStore().saveBatchMetrics(metrics);
-    batchStore().addChildExecutionTime(parent.getId(), 100L);
-
-    batchStore().finalizeBatchMetrics(parent.getId());
-    var first = batchStore().findBatchMetrics(parent.getId()).orElseThrow();
-    Instant completedAt = first.getCompletedAt();
-    Long totalDurationMs = first.getTotalDurationMs();
-    Long overheadMs = first.getOverheadMs();
-    assertNotNull(completedAt, "first finalize must record completedAt");
-
-    // Mutate an input that feeds overheadMs (overhead = totalDuration - childExecutionMs) BETWEEN
-    // the two finalize calls. A store that re-derives on the second finalize would recompute a
-    // smaller overhead from the now-larger childExecutionMs; a store that honors idempotency leaves
-    // every finalized field at its first-call value. This catches a rewrite without depending on
-    // clock resolution, so a second-truncating store cannot hide the regression behind a rounded
-    // timestamp.
-    batchStore().addChildExecutionTime(parent.getId(), 500L);
-    batchStore().finalizeBatchMetrics(parent.getId());
-
-    var second = batchStore().findBatchMetrics(parent.getId()).orElseThrow();
-    assertEquals(completedAt, second.getCompletedAt(), "completedAt should not be rewritten");
-    assertEquals(
-        totalDurationMs, second.getTotalDurationMs(), "totalDurationMs should not be rewritten");
-    assertEquals(
-        overheadMs,
-        second.getOverheadMs(),
-        "overheadMs must stay sticky even after childExecutionMs changes between finalize calls");
-  }
-
-  @Test
-  void finalizeBatchMetrics_unknownBatch_isNoOp() {
-    assertDoesNotThrow(
-        () -> batchStore().finalizeBatchMetrics(new UUID(0L, Long.MAX_VALUE)),
-        "finalizeBatchMetrics for unknown batch should not throw");
-  }
-
-  @Test
-  void updateBatchMetricsChildCount_updatesCount() {
-    var parent = persist(newBatchParentJob());
-    persistBatch(parent.getId(), 5);
-
-    BatchMetricsEntity metrics = newMetrics(parent.getId());
-    batchStore().saveBatchMetrics(metrics);
-
-    batchStore().updateBatchMetricsChildCount(parent.getId(), 5);
-
-    var found = batchStore().findBatchMetrics(parent.getId()).orElseThrow();
-    assertEquals(5, found.getChildCount(), "childCount should be updated");
-  }
-
-  @Test
-  void addChildExecutionTime_concurrent_allTimesAccumulated() {
-    int threadCount = 10;
-    long timePerThread = 100L;
-    var parent = persist(newBatchParentJob());
-    persistBatch(parent.getId(), threadCount);
-
-    BatchMetricsEntity metrics = newMetrics(parent.getId());
-    batchStore().saveBatchMetrics(metrics);
-
-    Runnable[] tasks = new Runnable[threadCount];
-    for (int i = 0; i < threadCount; i++) {
-      tasks[i] = () -> batchStore().addChildExecutionTime(parent.getId(), timePerThread);
-    }
-    ConcurrentTestRunner.runAll(Duration.ofSeconds(10), tasks);
-
-    var found = batchStore().findBatchMetrics(parent.getId()).orElseThrow();
-    assertEquals(
-        threadCount * timePerThread,
-        found.getChildExecutionMs(),
-        "All concurrent time additions must be captured — server-side atomicity required");
-  }
-
-  @Test
-  void saveBatchMetrics_idempotentOnDuplicate() {
-    var parent = persist(newBatchParentJob());
-    persistBatch(parent.getId(), 3);
-
-    BatchMetricsEntity metrics = newMetrics(parent.getId());
-    batchStore().saveBatchMetrics(metrics);
-    batchStore().addChildExecutionTime(parent.getId(), 500L);
-
-    // Second save should not lose accumulated data
-    var existing = batchStore().findBatchMetrics(parent.getId()).orElseThrow();
-    batchStore().saveBatchMetrics(existing);
-
-    var found = batchStore().findBatchMetrics(parent.getId()).orElseThrow();
-    assertEquals(
-        500L, found.getChildExecutionMs(), "Second save should not reset accumulated data");
-  }
-
-  @Test
-  void addChildExecutionTime_unknownBatch_isNoOp() {
-    assertDoesNotThrow(
-        () -> batchStore().addChildExecutionTime(new UUID(0L, Long.MAX_VALUE), 100L),
-        "addChildExecutionTime for unknown batch should not throw");
+  void childRunTimeIncludesSuccessAndFailure() {
+    var id = persist(newBatchParentJob()).getId();
+    persistBatch(id, 3);
+    batchStore().incrementCompletedAtomic(id, 200L);
+    batchStore().incrementFailedAtomic(id, 85L);
+    batchStore().incrementFailedAtomic(id, 0L);
+    var batch = batchStore().findBatchById(id).orElseThrow();
+    assertEquals(1, batch.getCompletedItems());
+    assertEquals(2, batch.getFailedItems());
+    assertEquals(285L, batch.getChildRunTimeMs());
   }
 
   @Test
@@ -1015,16 +840,6 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     assertEquals(1, batchStore().resumeBatchChildren(parent.getId()));
     assertStaleSaveRejected(stale);
     assertEquals(JobStatus.PENDING, store().getJobStatus(child.getId()));
-  }
-
-  private BatchMetricsEntity newMetrics(UUID batchId) {
-    BatchMetricsEntity metrics = new BatchMetricsEntity();
-    metrics.setBatchId(batchId);
-    metrics.setChildCount(0);
-    metrics.setSuccessCount(0);
-    metrics.setFailureCount(0);
-    metrics.setStartedAt(Instant.now());
-    return metrics;
   }
 
   @Test

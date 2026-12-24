@@ -74,7 +74,7 @@ You should see these scheduler tables plus `ratchet_schema_version`:
 | `scheduler_job_execution` | Per-attempt execution history |
 | `scheduler_job_log` | Optional per-job log entries if your application persists `JobLogLine` events |
 | `scheduler_batch` | Batch progress tracking |
-| `scheduler_batch_metrics` | Batch performance metrics |
+| `scheduler_batch_metrics` | Reserved for older workers |
 | `scheduler_job_archive` | Archived completed/failed jobs |
 | `scheduler_recurring_job` | Recurring job masters |
 | `scheduler_recurring_job_archive` | Archived recurring job masters |

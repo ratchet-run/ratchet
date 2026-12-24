@@ -54,7 +54,6 @@ import run.ratchet.store.dto.OutboxEventRead;
 import run.ratchet.store.dto.PartitionGenerationWrite;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -488,7 +487,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
         () ->
             SqlJobCompletion.commit(
                 em,
-                this,
+                operations.lifecycle(),
                 this,
                 plan,
                 dialect,
@@ -536,7 +535,7 @@ public class SqlJobStoreImpl implements SqlJobStore {
       UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq) {
     return operations
         .lifecycle()
-        .markJobFailedTerminal(id, terminalError, totalAttempts, expectedClaimSeq);
+        .markJobFailedTerminal(id, terminalError, totalAttempts, expectedClaimSeq, null);
   }
 
   @Override
@@ -743,13 +742,13 @@ public class SqlJobStoreImpl implements SqlJobStore {
   }
 
   @Override
-  public BatchProgress incrementCompletedAtomic(UUID batchId) {
-    return operations.batches().incrementCompletedAtomic(batchId);
+  public BatchProgress incrementCompletedAtomic(UUID batchId, long durationMs) {
+    return operations.batches().incrementCompletedAtomic(batchId, durationMs);
   }
 
   @Override
-  public BatchProgress incrementFailedAtomic(UUID batchId) {
-    return operations.batches().incrementFailedAtomic(batchId);
+  public BatchProgress incrementFailedAtomic(UUID batchId, long durationMs) {
+    return operations.batches().incrementFailedAtomic(batchId, durationMs);
   }
 
   @Override
@@ -785,31 +784,6 @@ public class SqlJobStoreImpl implements SqlJobStore {
   @Override
   public boolean updateBatchTotalItems(UUID batchId, int totalItems) {
     return operations.batches().updateBatchTotalItems(batchId, totalItems);
-  }
-
-  @Override
-  public BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics) {
-    return operations.batches().saveBatchMetrics(metrics);
-  }
-
-  @Override
-  public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    return operations.batches().findBatchMetrics(batchId);
-  }
-
-  @Override
-  public void addChildExecutionTime(UUID batchId, long durationMs) {
-    operations.batches().addChildExecutionTime(batchId, durationMs);
-  }
-
-  @Override
-  public void finalizeBatchMetrics(UUID batchId) {
-    operations.batches().finalizeBatchMetrics(batchId);
-  }
-
-  @Override
-  public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
-    operations.batches().updateBatchMetricsChildCount(batchId, childCount);
   }
 
   @Override

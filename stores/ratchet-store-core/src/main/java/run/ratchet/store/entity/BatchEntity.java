@@ -56,6 +56,9 @@ public class BatchEntity {
   @Column(name = "failed_items", nullable = false)
   private int failedItems;
 
+  @Column(name = "child_run_time_ms", nullable = false)
+  private long childRunTimeMs;
+
   @Column(name = "completion_processed")
   private Boolean completionProcessed = false;
 
@@ -138,6 +141,14 @@ public class BatchEntity {
 
   public void setCompletedItems(int completedItems) {
     this.completedItems = completedItems;
+  }
+
+  public long getChildRunTimeMs() {
+    return childRunTimeMs;
+  }
+
+  public void setChildRunTimeMs(long childRunTimeMs) {
+    this.childRunTimeMs = childRunTimeMs;
   }
 
   public int getFailedItems() {

@@ -29,7 +29,6 @@ import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
@@ -268,8 +267,8 @@ final class MysqlBatchOperations implements BatchStore {
           """
           INSERT INTO scheduler_batch
             (batch_id, total_items, completed_items, failed_items,
-             completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation, child_run_time_ms)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON DUPLICATE KEY UPDATE
             total_items = VALUES(total_items),
             completed_items = VALUES(completed_items),
@@ -280,6 +279,7 @@ final class MysqlBatchOperations implements BatchStore {
             fold_claimed_at = VALUES(fold_claimed_at),
             partition_set_id = VALUES(partition_set_id),
             generation = VALUES(generation),
+            child_run_time_ms = VALUES(child_run_time_ms),
             version = version + 1
           """;
       NativeQueries.create(ctx.em(), sql)
@@ -298,6 +298,7 @@ final class MysqlBatchOperations implements BatchStore {
                   ? null
                   : UuidByteArrayConverter.toBytes(batch.getPartitionSetId()))
           .setParameter(10, batch.getGeneration())
+          .setParameter(11, batch.getChildRunTimeMs())
           .executeUpdate();
       ctx.em().flush();
       return findBatchById(batch.getId()).orElse(batch);
@@ -312,13 +313,13 @@ final class MysqlBatchOperations implements BatchStore {
   }
 
   @Override
-  public BatchProgress incrementCompletedAtomic(UUID batchId) {
-    return statements.incrementCounterWithLock(batchId, BatchCounter.COMPLETED);
+  public BatchProgress incrementCompletedAtomic(UUID batchId, long durationMs) {
+    return statements.incrementCounterWithLock(batchId, BatchCounter.COMPLETED, durationMs);
   }
 
   @Override
-  public BatchProgress incrementFailedAtomic(UUID batchId) {
-    return statements.incrementCounterWithLock(batchId, BatchCounter.FAILED);
+  public BatchProgress incrementFailedAtomic(UUID batchId, long durationMs) {
+    return statements.incrementCounterWithLock(batchId, BatchCounter.FAILED, durationMs);
   }
 
   @Override
@@ -345,74 +346,6 @@ final class MysqlBatchOperations implements BatchStore {
       return statements.updateBatchTotalItems(batchId, totalItems);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("update batch total items", e);
-    }
-  }
-
-  @Override
-  public BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics) {
-    try {
-      String sql =
-          """
-          INSERT INTO scheduler_batch_metrics
-            (batch_id, total_duration_ms, child_execution_ms, overhead_ms, child_count,
-             success_count, failure_count, started_at, completed_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON DUPLICATE KEY UPDATE
-            total_duration_ms = VALUES(total_duration_ms),
-            child_execution_ms = VALUES(child_execution_ms),
-            overhead_ms = VALUES(overhead_ms),
-            child_count = VALUES(child_count),
-            success_count = VALUES(success_count),
-            failure_count = VALUES(failure_count),
-            started_at = VALUES(started_at),
-            completed_at = VALUES(completed_at),
-            version = version + 1
-          """;
-      return statements.saveNativeBatchMetrics(sql, metrics);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("save batch metrics", e);
-    }
-  }
-
-  @Override
-  public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    return statements.findBatchMetrics(batchId);
-  }
-
-  @Override
-  public void addChildExecutionTime(UUID batchId, long durationMs) {
-    try {
-      statements.addChildExecutionTime(batchId, durationMs);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("add child execution time", e);
-    }
-  }
-
-  @Override
-  public void finalizeBatchMetrics(UUID batchId) {
-    try {
-      // language=MySQL
-      String sql =
-          """
-          UPDATE scheduler_batch_metrics
-          SET completed_at = NOW(3),
-              total_duration_ms = TIMESTAMPDIFF(MICROSECOND, started_at, NOW(3)) / 1000,
-              overhead_ms = COALESCE(
-                TIMESTAMPDIFF(MICROSECOND, started_at, NOW(3)) / 1000 - child_execution_ms, 0)
-          WHERE batch_id = ? AND completed_at IS NULL
-          """;
-      statements.finalizeBatchMetrics(sql, batchId);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("finalize batch metrics", e);
-    }
-  }
-
-  @Override
-  public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
-    try {
-      statements.updateBatchMetricsChildCount(batchId, childCount);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("update batch metrics child count", e);
     }
   }
 

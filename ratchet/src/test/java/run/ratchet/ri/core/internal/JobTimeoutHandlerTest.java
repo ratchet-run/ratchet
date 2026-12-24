@@ -299,6 +299,18 @@ class JobTimeoutHandlerTest {
   }
 
   @Test
+  void hardTimeoutOfSingleJobLeavesItsDurationUnchanged() {
+    JobEntity job = jobWithMaxRetries(0);
+    when(jobCrudStore.findById(JOB_ID)).thenReturn(Optional.of(job));
+
+    handler.processHardTimeout(JOB_ID, TIMEOUT_SEC, 0L, "node-1");
+
+    verify(lifecycleFacade)
+        .completeTimeoutFailure(eq(job), eq(JobStatus.RUNNING), eq(false), any(), any());
+    assertNull(job.getExecutionDurationMs());
+  }
+
+  @Test
   void hardTimeoutOfCancelledBatchChildIsTerminal() {
     UUID parentId = UUID.randomUUID();
     JobEntity job = jobWithMaxRetries(3);
@@ -309,6 +321,7 @@ class JobTimeoutHandlerTest {
 
     handler.processHardTimeout(JOB_ID, TIMEOUT_SEC, 0L, "node-1");
 
+    assertEquals(TIMEOUT_SEC * 1000L, job.getExecutionDurationMs());
     verify(jobRetryStore, never()).retryClaim(any(ClaimRetry.class));
     verify(lifecycleFacade)
         .completeTimeoutFailure(eq(job), eq(JobStatus.RUNNING), eq(false), any(), any(), eq(true));

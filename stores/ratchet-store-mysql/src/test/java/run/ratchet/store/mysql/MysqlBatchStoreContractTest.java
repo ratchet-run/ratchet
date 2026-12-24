@@ -66,7 +66,7 @@ class MysqlBatchStoreContractTest extends AbstractBatchStoreContract {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> batchStore().incrementCompletedAtomic(parent.getId()));
+        () -> batchStore().incrementCompletedAtomic(parent.getId(), 0L));
   }
 
   @Test
@@ -78,10 +78,10 @@ class MysqlBatchStoreContractTest extends AbstractBatchStoreContract {
 
     Runnable[] tasks = new Runnable[completedCount + failedCount];
     for (int i = 0; i < completedCount; i++) {
-      tasks[i] = () -> batchStore().incrementCompletedAtomic(parent.getId());
+      tasks[i] = () -> batchStore().incrementCompletedAtomic(parent.getId(), 0L);
     }
     for (int i = completedCount; i < tasks.length; i++) {
-      tasks[i] = () -> batchStore().incrementFailedAtomic(parent.getId());
+      tasks[i] = () -> batchStore().incrementFailedAtomic(parent.getId(), 0L);
     }
 
     ConcurrentTestRunner.runAll(Duration.ofSeconds(10), tasks);

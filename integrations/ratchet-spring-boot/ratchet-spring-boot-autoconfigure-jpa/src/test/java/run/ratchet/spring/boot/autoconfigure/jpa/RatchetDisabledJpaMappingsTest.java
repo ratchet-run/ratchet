@@ -66,7 +66,7 @@ class RatchetDisabledJpaMappingsTest {
         .containsExactly("META-INF/application-mappings.xml");
     assertThat(augmented.getManagedClassNames())
         .contains("example.ApplicationEntity", JobEntity.class.getName())
-        .hasSize(16);
+        .hasSize(15);
     assertThat(augmented.getPersistenceUnitRootUrl()).isNull();
     assertThat(((SmartPersistenceUnitInfo) augmented).getManagedPackages())
         .containsExactly("example");

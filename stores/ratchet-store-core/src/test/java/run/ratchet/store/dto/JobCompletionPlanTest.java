@@ -62,15 +62,15 @@ class JobCompletionPlanTest {
   @Test
   void batchRequiresCompleteNonnegativeCountersWithoutOverflow() {
     assertThrows(
-        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(2, 1, 0));
+        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(2, 1, 0, 0L));
     assertThrows(
-        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(-1, 0, 0));
+        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(-1, 0, 0, 0L));
     assertThrows(
-        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(1, -1, 2));
+        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(1, -1, 2, 0L));
     assertThrows(
-        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(1, 2, -1));
+        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(1, 2, -1, 0L));
     assertDoesNotThrow(
-        () -> new JobCompletionPlan.BatchCompletion(Integer.MAX_VALUE, Integer.MAX_VALUE, 1));
+        () -> new JobCompletionPlan.BatchCompletion(Integer.MAX_VALUE, Integer.MAX_VALUE, 1, 0L));
   }
 
   @Test

@@ -17,6 +17,7 @@ package run.ratchet.store.sql;
 
 import jakarta.persistence.Query;
 import java.util.List;
+import java.util.TreeMap;
 import java.util.UUID;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.internal.NativeQueries;
@@ -31,7 +32,7 @@ public final class SqlFailedJobReset {
 
     void pauseRetriedChildren(UUID batchId, List<UUID> ids);
 
-    void decrementRetryFailures(UUID batchId, int count);
+    void decrementRetryFailures(UUID batchId, int count, long durationMs);
 
     void reserveRetry(String businessKey, UUID id);
   }
@@ -77,12 +78,15 @@ public final class SqlFailedJobReset {
           WHERE terminal_status = 'FAILED' AND job_id IN (%s)
           """;
 
-  private static final String BATCHES =
-      """
-          SELECT depends_on, COUNT(*) FROM scheduler_job
-          WHERE job_type = 'BATCH_CHILD' AND job_id IN (%s)
-          GROUP BY depends_on ORDER BY depends_on
-          """;
+  private static long duration(Object value) {
+    return value == null ? 0L : ((Number) value).longValue();
+  }
+
+  private record Failures(int count, long durationMs) {
+    Failures plus(Failures other) {
+      return new Failures(count + other.count, durationMs + other.durationMs);
+    }
+  }
 
   public boolean reset(UUID id) {
 
@@ -142,7 +146,7 @@ public final class SqlFailedJobReset {
     }
     if (batchId != null) {
       batches.pauseRetriedChildren(batchId, List.of(id));
-      batches.decrementRetryFailures(batchId, 1);
+      batches.decrementRetryFailures(batchId, 1, duration(row[9]));
     }
     return true;
   }
@@ -154,17 +158,31 @@ public final class SqlFailedJobReset {
     try {
       String placeholders = "?,".repeat(ids.size() - 1) + "?";
 
+      // Lock the failed children before the reset clears their last attempt times.
+      String sql =
+          codec.lockSqlWhere(
+              "scheduler_job",
+              "job_type = 'BATCH_CHILD' AND terminal_status = 'FAILED' AND job_id IN ("
+                  + placeholders
+                  + ")",
+              "depends_on, execution_duration_ms");
+      @SuppressWarnings("unchecked")
+      List<Object[]> children = bindIds(sql, ids).getResultList();
+      var failures = new TreeMap<UUID, Failures>();
+      for (Object[] child : children) {
+        UUID batchId = RowValues.uuidOrNull(child[0]);
+        if (batchId == null)
+          throw new RatchetTransientStoreException("Missing batch during bulk retry");
+        failures.merge(batchId, new Failures(1, duration(child[1])), Failures::plus);
+      }
       int cleared = bindIds(CLEAR_SELECTION.formatted(placeholders), ids).executeUpdate();
       requireCompleteBulkSelection(ids, cleared);
 
       // Lock each parent and batch before inserting hot rows: a batch cascade holding the
       // parent scans hot rows and must not wait on rows this reset has not committed.
 
-      @SuppressWarnings("unchecked")
-      List<Object[]> batchRows = bindIds(BATCHES.formatted(placeholders), ids).getResultList();
-      for (Object[] batchRow : batchRows) {
-        UUID batchId = RowValues.uuidOrNull(batchRow[0]);
-        if (batchId == null || !batches.lockOpenRetryBatch(batchId)) {
+      for (UUID batchId : failures.keySet()) {
+        if (!batches.lockOpenRetryBatch(batchId)) {
           throw new RatchetTransientStoreException(
               "Bulk retry selection changed concurrently: batch finished or missing");
         }
@@ -186,11 +204,11 @@ public final class SqlFailedJobReset {
         }
         throw e;
       }
-      for (Object[] batchRow : batchRows) {
-        batches.pauseRetriedChildren(RowValues.uuidOrNull(batchRow[0]), ids);
-        batches.decrementRetryFailures(
-            RowValues.uuidOrNull(batchRow[0]), ((Number) batchRow[1]).intValue());
-      }
+      failures.forEach(
+          (batchId, failed) -> {
+            batches.pauseRetriedChildren(batchId, ids);
+            batches.decrementRetryFailures(batchId, failed.count(), failed.durationMs());
+          });
       return ids.size();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("bulk reset failed jobs to pending", e);

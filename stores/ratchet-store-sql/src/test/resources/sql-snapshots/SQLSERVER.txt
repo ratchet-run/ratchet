@@ -2,7 +2,7 @@ SQL [SELECT status, version, scheduled_time, attempts, claim_seq FROM scheduler_
 1 = byte[]:1076543298abcdef8123456789abcdef
 SQL [SELECT status, version, scheduled_time, attempts, claim_seq FROM scheduler_job_queue WITH (UPDLOCK, ROWLOCK) WHERE job_id = ?]
 1 = byte[]:27abcdef987654328102030405060708
-SQL [SELECT total_items, completed_items, failed_items, completion_processed FROM scheduler_batch WITH (UPDLOCK, ROWLOCK) WHERE batch_id = ?]
+SQL [SELECT total_items, completed_items, failed_items, completion_processed, child_run_time_ms FROM scheduler_batch WITH (UPDLOCK, ROWLOCK) WHERE batch_id = ?]
 1 = byte[]:1076543298abcdef8123456789abcdef
 SQL [UPDATE scheduler_job_queue SET attempts = ?, version = version + 1 WHERE job_id = ?]
 1 = Integer:2

@@ -201,10 +201,6 @@ final class MongoStoreContext extends AbstractStoreContext {
     return database.getCollection("scheduler_batch");
   }
 
-  MongoCollection<Document> batchMetrics() {
-    return database.getCollection("scheduler_batch_metrics");
-  }
-
   MongoCollection<Document> executions() {
     return database.getCollection("scheduler_job_execution");
   }

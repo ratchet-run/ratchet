@@ -285,6 +285,7 @@ CREATE TABLE IF NOT EXISTS scheduler_batch
     total_items          NUMBER(10) DEFAULT 0 NOT NULL,
     completed_items      NUMBER(10) DEFAULT 0 NOT NULL,
     failed_items         NUMBER(10) DEFAULT 0 NOT NULL,
+    child_run_time_ms    NUMBER(19) DEFAULT 0 NOT NULL,
     completion_processed BOOLEAN    DEFAULT FALSE NOT NULL,
     version              NUMBER(10) DEFAULT 0 NOT NULL,
     progress_hook        CLOB,

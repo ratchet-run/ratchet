@@ -38,7 +38,7 @@ final class PostgresqlJobTerminalOperations
       new SqlFailedJobReset.Statements(
           """
           SELECT terminal_status, job_type, priority, business_key, timeout_sec, max_retries,
-                 execution_target, claim_seq, depends_on
+                 execution_target, claim_seq, depends_on, execution_duration_ms
           FROM scheduler_job
           WHERE job_id = ?
           FOR UPDATE
@@ -173,7 +173,7 @@ final class PostgresqlJobTerminalOperations
         markJobSucceeded(jobId, resultJson, resultType, start, end, durationMs, queueWaitMs);
     if (succeeded) {
       try {
-        batches.incrementCompletedAtomic(batchId);
+        batches.incrementCompletedAtomic(batchId, durationMs == null ? 0L : durationMs);
       } catch (RuntimeException e) {
         throw ctx.translateTransientStoreException(
             "increment completed batch after job success", e);
@@ -272,13 +272,22 @@ final class PostgresqlJobTerminalOperations
 
   @Override
   public boolean markJobFailedTerminal(
-      UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq) {
+      UUID id,
+      String terminalError,
+      int totalAttempts,
+      @Nullable Long expectedClaimSeq,
+      @Nullable Long childRunTimeMs) {
 
     return ctx.timedStoreOperation(
         "mark_failed_terminal",
         () ->
             markJobFailedTerminalFromStatus(
-                id, terminalError, totalAttempts, JobStatus.RUNNING, expectedClaimSeq),
+                id,
+                terminalError,
+                totalAttempts,
+                JobStatus.RUNNING,
+                expectedClaimSeq,
+                childRunTimeMs),
         updated -> updated ? "updated" : "miss");
   }
 
@@ -516,15 +525,17 @@ final class PostgresqlJobTerminalOperations
   }
 
   @Override
-  public void decrementRetryFailures(UUID batchId, int count) {
+  public void decrementRetryFailures(UUID batchId, int count, long durationMs) {
     String sql =
         """
-        UPDATE scheduler_batch SET failed_items = GREATEST(0, failed_items - ?)
+        UPDATE scheduler_batch SET failed_items = GREATEST(0, failed_items - ?),
+        child_run_time_ms = GREATEST(0, child_run_time_ms - ?)
         WHERE batch_id = ?
         """;
     NativeQueries.create(ctx.em(), sql)
         .setParameter(1, count)
-        .setParameter(2, batchId)
+        .setParameter(2, durationMs)
+        .setParameter(3, batchId)
         .executeUpdate();
   }
 
@@ -542,8 +553,26 @@ final class PostgresqlJobTerminalOperations
       String terminalError,
       Integer totalAttempts,
       JobStatus expectedStatus,
-      @Nullable Long expectedClaimSeq) {
+      @Nullable Long expectedClaimSeq,
+      @Nullable Long childRunTimeMs) {
 
+    String duration =
+        childRunTimeMs != null
+            ? "?"
+            : """
+            CASE WHEN q.status = 'RUNNING'
+                 THEN GREATEST(
+                     0,
+                     FLOOR(
+                         EXTRACT(
+                             EPOCH FROM statement_timestamp()
+                               - COALESCE(
+                                   c.execution_start_time,
+                                   q.picked_at,
+                                   statement_timestamp()))
+                         * 1000)::bigint)
+                 ELSE c.execution_duration_ms END
+            """;
     String attemptsExpression = totalAttempts == null ? "q.attempts" : "?";
     // language=PostgreSQL
     String updateColdSql =
@@ -563,26 +592,21 @@ final class PostgresqlJobTerminalOperations
                      THEN statement_timestamp()
                      ELSE c.execution_end_time END,
             execution_duration_ms =
-                CASE WHEN q.status = 'RUNNING'
-                     THEN GREATEST(
-                         0,
-                         FLOOR(
-                             EXTRACT(
-                                 EPOCH FROM statement_timestamp()
-                                   - COALESCE(
-                                       c.execution_start_time,
-                                       q.picked_at,
-                                       statement_timestamp()))
-                             * 1000)::bigint)
-                     ELSE c.execution_duration_ms END
+                %s
         FROM scheduler_job_queue q
         WHERE c.job_id = ? AND q.job_id = c.job_id
           AND c.terminal_status IS NULL AND q.status = ?
         """
-                .formatted(attemptsExpression)
+                .formatted(attemptsExpression, duration)
             + (expectedClaimSeq == null ? "" : " AND q.claim_seq = ?");
     return transitions.fail(
-        updateColdSql, id, terminalError, totalAttempts, expectedStatus, expectedClaimSeq);
+        updateColdSql,
+        id,
+        terminalError,
+        totalAttempts,
+        expectedStatus,
+        expectedClaimSeq,
+        childRunTimeMs);
   }
 
   private boolean doMarkTerminalSuccessWithResult(
@@ -643,7 +667,7 @@ final class PostgresqlJobTerminalOperations
 
   @Override
   public void incrementFailedBatch(UUID batchId) {
-    batches.incrementFailedAtomic(batchId);
+    batches.incrementFailedAtomic(batchId, 0L);
   }
 
   @Override

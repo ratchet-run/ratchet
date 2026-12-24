@@ -199,7 +199,7 @@ class RatchetSchemaCatalogTest {
         table("scheduler_batch").columns().stream()
             .map(Column::name)
             .toList()
-            .containsAll(List.of("reducer", "fold_claimed_at")));
+            .containsAll(List.of("reducer", "fold_claimed_at", "child_run_time_ms")));
     assertEquals(
         List.of("depends_on", "job_id"),
         index(table("scheduler_job"), "idx_job_depends_on").columns());
@@ -208,9 +208,9 @@ class RatchetSchemaCatalogTest {
   @Test
   void currentVersionTracksTheCombinedSchemaRevision() {
     assertEquals(
-        33,
+        34,
         RatchetSchemaCatalog.CURRENT_VERSION,
-        "catalog version should include live tag normalization");
+        "catalog version should include batch child run time");
   }
 
   @Test

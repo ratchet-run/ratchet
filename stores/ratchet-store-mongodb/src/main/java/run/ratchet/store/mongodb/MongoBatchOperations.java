@@ -18,7 +18,6 @@ package run.ratchet.store.mongodb;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.empty;
 import static com.mongodb.client.model.Filters.eq;
-import static com.mongodb.client.model.Filters.exists;
 import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lt;
@@ -28,25 +27,19 @@ import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.inc;
 import static com.mongodb.client.model.Updates.set;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCELED_CLAIM_SEQ;
-import static run.ratchet.store.mongodb.MongoFieldNames.CHILD_COUNT;
-import static run.ratchet.store.mongodb.MongoFieldNames.CHILD_EXECUTION_MS;
-import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETED_AT;
+import static run.ratchet.store.mongodb.MongoFieldNames.CHILD_RUN_TIME_MS;
 import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETED_ITEMS;
 import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETION_PROCESSED;
 import static run.ratchet.store.mongodb.MongoFieldNames.DEPENDS_ON;
 import static run.ratchet.store.mongodb.MongoFieldNames.FAILED_ITEMS;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.JOB_TYPE;
-import static run.ratchet.store.mongodb.MongoFieldNames.OVERHEAD_MS;
 import static run.ratchet.store.mongodb.MongoFieldNames.OWNER_JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.PAUSED_FROM_STATUS;
 import static run.ratchet.store.mongodb.MongoFieldNames.PICKED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.PICKED_BY;
-import static run.ratchet.store.mongodb.MongoFieldNames.STARTED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.STATUS;
-import static run.ratchet.store.mongodb.MongoFieldNames.SUCCESS_COUNT;
 import static run.ratchet.store.mongodb.MongoFieldNames.TERMINATED_AT;
-import static run.ratchet.store.mongodb.MongoFieldNames.TOTAL_DURATION_MS;
 import static run.ratchet.store.mongodb.MongoFieldNames.TOTAL_ITEMS;
 import static run.ratchet.store.mongodb.MongoFieldNames.UPDATED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.VERSION;
@@ -61,7 +54,6 @@ import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.result.UpdateResult;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -75,13 +67,9 @@ import run.ratchet.api.Nullable;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.spi.BatchStore;
 
-/**
- * Batch and batch-metrics collection operations. Batches drive fan-out/fan-in accounting for {@code
- * BATCH_CHILD} jobs; metrics accumulate overhead/execution splits for dashboards.
- */
+/** Tracks batch progress and child run time. */
 final class MongoBatchOperations implements BatchStore {
 
   private final MongoStoreContext ctx;
@@ -349,18 +337,26 @@ final class MongoBatchOperations implements BatchStore {
   }
 
   @Override
-  public BatchProgress incrementCompletedAtomic(UUID batchId) {
-    return incrementCompletedAtomic(null, batchId);
+  public BatchProgress incrementCompletedAtomic(UUID batchId, long durationMs) {
+    return incrementCompletedAtomic(null, batchId, durationMs);
   }
 
-  BatchProgress incrementCompletedAtomic(ClientSession session, UUID batchId) {
+  BatchProgress incrementCompletedAtomic(ClientSession session, UUID batchId, long durationMs) {
     FindOneAndUpdateOptions options =
         new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER);
     Document doc =
         session == null
-            ? ctx.batches().findOneAndUpdate(eq(ID, batchId), inc(COMPLETED_ITEMS, 1), options)
+            ? ctx.batches()
+                .findOneAndUpdate(
+                    eq(ID, batchId),
+                    combine(inc(COMPLETED_ITEMS, 1), inc(CHILD_RUN_TIME_MS, durationMs)),
+                    options)
             : ctx.batches()
-                .findOneAndUpdate(session, eq(ID, batchId), inc(COMPLETED_ITEMS, 1), options);
+                .findOneAndUpdate(
+                    session,
+                    eq(ID, batchId),
+                    combine(inc(COMPLETED_ITEMS, 1), inc(CHILD_RUN_TIME_MS, durationMs)),
+                    options);
     if (doc == null) {
       throw new IllegalStateException("Batch not found: " + batchId);
     }
@@ -368,12 +364,12 @@ final class MongoBatchOperations implements BatchStore {
   }
 
   @Override
-  public BatchProgress incrementFailedAtomic(UUID batchId) {
+  public BatchProgress incrementFailedAtomic(UUID batchId, long durationMs) {
     Document doc =
         ctx.batches()
             .findOneAndUpdate(
                 eq(ID, batchId),
-                inc(FAILED_ITEMS, 1),
+                combine(inc(FAILED_ITEMS, 1), inc(CHILD_RUN_TIME_MS, durationMs)),
                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
     if (doc == null) {
       throw new IllegalStateException("Batch not found: " + batchId);
@@ -431,59 +427,5 @@ final class MongoBatchOperations implements BatchStore {
                 and(eq(ID, batchId), eq(TOTAL_ITEMS, BatchEntity.OPEN_TOTAL_ITEMS)),
                 set(TOTAL_ITEMS, totalItems));
     return result.getMatchedCount() > 0;
-  }
-
-  @Override
-  public BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics) {
-    Document doc = DocumentMapper.toDocument(metrics);
-    ctx.batchMetrics()
-        .replaceOne(eq(ID, metrics.getBatchId()), doc, new ReplaceOptions().upsert(true));
-    return metrics;
-  }
-
-  @Override
-  public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    Document doc = ctx.batchMetrics().find(eq(ID, batchId)).first();
-    return doc == null ? Optional.empty() : Optional.of(DocumentMapper.toBatchMetricsEntity(doc));
-  }
-
-  @Override
-  public void addChildExecutionTime(UUID batchId, long durationMs) {
-    ctx.batchMetrics()
-        .updateOne(
-            eq(ID, batchId), combine(inc(CHILD_EXECUTION_MS, durationMs), inc(SUCCESS_COUNT, 1)));
-  }
-
-  @Override
-  public void finalizeBatchMetrics(UUID batchId) {
-    Document doc = ctx.batchMetrics().find(eq(ID, batchId)).first();
-    if (doc == null) {
-      return;
-    }
-    Instant now = Instant.now(clock);
-    Date startedAt = doc.getDate(STARTED_AT);
-    Long childExecutionMs = doc.getLong(CHILD_EXECUTION_MS);
-
-    Long totalDurationMs = null;
-    Long overheadMs = null;
-    if (startedAt != null) {
-      totalDurationMs = Duration.between(startedAt.toInstant(), now).toMillis();
-      if (childExecutionMs != null) {
-        overheadMs = totalDurationMs - childExecutionMs;
-      }
-    }
-
-    ctx.batchMetrics()
-        .updateOne(
-            and(eq(ID, batchId), or(exists(COMPLETED_AT, false), eq(COMPLETED_AT, null))),
-            combine(
-                set(COMPLETED_AT, DocumentMapper.toDate(now)),
-                set(TOTAL_DURATION_MS, totalDurationMs),
-                set(OVERHEAD_MS, overheadMs)));
-  }
-
-  @Override
-  public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
-    ctx.batchMetrics().updateOne(eq(ID, batchId), set(CHILD_COUNT, childCount));
   }
 }

@@ -54,7 +54,7 @@ public final class RatchetSchemaCatalog {
    * Revision of this catalog's conformance contract. It is independent of the bundled SQL migration
    * ledger versions.
    */
-  public static final int CURRENT_VERSION = 33;
+  public static final int CURRENT_VERSION = 34;
 
   public static final SchemaSpec CURRENT =
       new SchemaSpec(
@@ -350,6 +350,7 @@ public final class RatchetSchemaCatalog {
         .column(required("total_items", INT32))
         .column(required("completed_items", INT32))
         .column(required("failed_items", INT32))
+        .column(required("child_run_time_ms", INT64))
         .column(required("completion_processed", BOOLEAN))
         .column(required("version", INT32))
         .column(nullable("reducer", TEXT))

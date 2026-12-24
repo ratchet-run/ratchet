@@ -22,6 +22,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.UUID;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
@@ -77,6 +78,11 @@ class SqlserverTransactionalCompletionStoreContractTest
         timeout,
         ((Number) waiter).intValue(),
         ((Number) holder).intValue());
+  }
+
+  @Test
+  void batchChildCompletionStatementCounts() {
+    assertBatchChildStatementCounts(6, 6);
   }
 
   @Override

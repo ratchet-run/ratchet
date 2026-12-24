@@ -34,6 +34,12 @@ final class SqlserverJobTerminalOperations
     implements SqlTerminalTransitions.NativeTransitions, SqlFailedJobReset.BatchAndReservations {
 
   // Compare at the precision of the persisted timestamps before flooring the elapsed milliseconds.
+  private static final String RUNNING_DURATION =
+      """
+      CASE WHEN q.status = 'RUNNING'
+           THEN CASE WHEN elapsed.milliseconds < 0 THEN 0 ELSE elapsed.milliseconds END
+           ELSE c.execution_duration_ms END
+      """;
   private static final String RUNNING_TERMINAL_TIMING =
       """
       terminated_at = clock.ended_at,
@@ -42,9 +48,7 @@ final class SqlserverJobTerminalOperations
       execution_end_time =
           CASE WHEN q.status = 'RUNNING' THEN clock.ended_at ELSE c.execution_end_time END,
       execution_duration_ms =
-          CASE WHEN q.status = 'RUNNING'
-               THEN CASE WHEN elapsed.milliseconds < 0 THEN 0 ELSE elapsed.milliseconds END
-               ELSE c.execution_duration_ms END
+          %s
       FROM scheduler_job c JOIN scheduler_job_queue q ON q.job_id = c.job_id
       CROSS APPLY (VALUES (CAST(SYSUTCDATETIME() AS DATETIME2(6)))) clock(ended_at)
       CROSS APPLY (VALUES (COALESCE(c.execution_start_time, q.picked_at, clock.ended_at))) timing(started_at)
@@ -57,7 +61,7 @@ final class SqlserverJobTerminalOperations
       new SqlFailedJobReset.Statements(
           """
           SELECT terminal_status, job_type, priority, business_key, timeout_sec, max_retries,
-                 execution_target, claim_seq, depends_on
+                 execution_target, claim_seq, depends_on, execution_duration_ms
           FROM scheduler_job WITH (UPDLOCK, ROWLOCK)
           WHERE job_id = ?
           """,
@@ -192,7 +196,7 @@ final class SqlserverJobTerminalOperations
         markJobSucceeded(jobId, resultJson, resultType, start, end, durationMs, queueWaitMs);
     if (succeeded) {
       try {
-        batches.incrementCompletedAtomic(batchId);
+        batches.incrementCompletedAtomic(batchId, durationMs == null ? 0L : durationMs);
       } catch (RuntimeException e) {
         throw ctx.translateTransientStoreException(
             "increment completed batch after job success", e);
@@ -293,13 +297,22 @@ final class SqlserverJobTerminalOperations
 
   @Override
   public boolean markJobFailedTerminal(
-      UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq) {
+      UUID id,
+      String terminalError,
+      int totalAttempts,
+      @Nullable Long expectedClaimSeq,
+      @Nullable Long childRunTimeMs) {
 
     return ctx.timedStoreOperation(
         "mark_failed_terminal",
         () ->
             markJobFailedTerminalFromStatus(
-                id, terminalError, totalAttempts, JobStatus.RUNNING, expectedClaimSeq),
+                id,
+                terminalError,
+                totalAttempts,
+                JobStatus.RUNNING,
+                expectedClaimSeq,
+                childRunTimeMs),
         updated -> updated ? "updated" : "miss");
   }
 
@@ -417,7 +430,7 @@ final class SqlserverJobTerminalOperations
             AND c.terminal_status IS NULL
             AND q.status IN ('PENDING','RUNNING','PAUSED','WAITING')
           """
-              .formatted(RUNNING_TERMINAL_TIMING);
+              .formatted(RUNNING_TERMINAL_TIMING.formatted(RUNNING_DURATION));
       int coldUpdated =
           NativeQueries.create(ctx.em(), updateColdSql)
               .setParameter(1, UuidByteArrayConverter.toBytes(id))
@@ -524,16 +537,19 @@ final class SqlserverJobTerminalOperations
   }
 
   @Override
-  public void decrementRetryFailures(UUID batchId, int count) {
+  public void decrementRetryFailures(UUID batchId, int count, long durationMs) {
     String sql =
         """
-        UPDATE scheduler_batch SET failed_items = CASE WHEN failed_items > ? THEN failed_items - ? ELSE 0 END
-        WHERE batch_id = ?
+               UPDATE scheduler_batch SET failed_items = CASE WHEN failed_items > ? THEN failed_items - ? ELSE 0 END,
+        child_run_time_ms = CASE WHEN child_run_time_ms > ? THEN child_run_time_ms - ? ELSE 0 END
+               WHERE batch_id = ?
         """;
     NativeQueries.create(ctx.em(), sql)
         .setParameter(1, count)
         .setParameter(2, count)
-        .setParameter(3, UuidByteArrayConverter.toBytes(batchId))
+        .setParameter(3, durationMs)
+        .setParameter(4, durationMs)
+        .setParameter(5, UuidByteArrayConverter.toBytes(batchId))
         .executeUpdate();
   }
 
@@ -551,7 +567,8 @@ final class SqlserverJobTerminalOperations
       String terminalError,
       Integer totalAttempts,
       JobStatus expectedStatus,
-      @Nullable Long expectedClaimSeq) {
+      @Nullable Long expectedClaimSeq,
+      @Nullable Long childRunTimeMs) {
 
     String attemptsExpression = totalAttempts == null ? "q.attempts" : "?";
     // language=SQL Server
@@ -566,10 +583,19 @@ final class SqlserverJobTerminalOperations
         WHERE c.job_id = ?
           AND c.terminal_status IS NULL AND q.status = ?
         """
-                .formatted(attemptsExpression, RUNNING_TERMINAL_TIMING)
+                .formatted(
+                    attemptsExpression,
+                    RUNNING_TERMINAL_TIMING.formatted(
+                        childRunTimeMs == null ? RUNNING_DURATION : "?"))
             + (expectedClaimSeq == null ? "" : " AND q.claim_seq = ?");
     return transitions.fail(
-        updateColdSql, id, terminalError, totalAttempts, expectedStatus, expectedClaimSeq);
+        updateColdSql,
+        id,
+        terminalError,
+        totalAttempts,
+        expectedStatus,
+        expectedClaimSeq,
+        childRunTimeMs);
   }
 
   private boolean doMarkTerminalSuccessWithResult(
@@ -630,7 +656,7 @@ final class SqlserverJobTerminalOperations
 
   @Override
   public void incrementFailedBatch(UUID batchId) {
-    batches.incrementFailedAtomic(batchId);
+    batches.incrementFailedAtomic(batchId, 0L);
   }
 
   @Override

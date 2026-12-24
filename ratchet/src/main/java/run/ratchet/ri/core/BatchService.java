@@ -308,14 +308,6 @@ public class BatchService {
     foldMismatches.clear();
   }
 
-  public boolean markChildFailed(JobEntity child) {
-    return update(child, false);
-  }
-
-  public boolean markChildSucceeded(JobEntity child) {
-    return update(child, true);
-  }
-
   /**
    * Recovers batches left in an inconsistent state. Called periodically by {@link
    * BatchRecoveryTimer}.
@@ -685,7 +677,10 @@ public class BatchService {
             completed,
             JobStatus.PENDING,
             new JobCompletionPlan.BatchCompletion(
-                batch.getTotalItems(), batch.getCompletedItems(), batch.getFailedItems()),
+                batch.getTotalItems(),
+                batch.getCompletedItems(),
+                batch.getFailedItems(),
+                batch.getChildRunTimeMs()),
             workflow,
             null);
     if (durableEnabled) plan = durable.withEvents(plan, terminalEvents);
@@ -694,12 +689,22 @@ public class BatchService {
       return new BatchCompletionResult(false, false);
     }
 
-    if (succeeded) {
-      Runnable count = () -> recordCompletionMetric(completed, durationMs);
-      // A durable commit stands even if the caller's transaction rolls back.
-      if (committed.durable()) count.run();
-      else AfterCommitActions.runOrWarn(afterCommitRegistrar, "batch completion metric", count);
-    }
+    Runnable count =
+        () -> {
+          if (succeeded) recordCompletionMetric(completed, durationMs);
+          try {
+            metricsCollector.batchCompleted(
+                batch.getTotalItems(),
+                batch.getCompletedItems(),
+                batch.getFailedItems(),
+                durationMs,
+                batch.getChildRunTimeMs());
+          } catch (Throwable failure) {
+            log.warnf(failure, "MetricsCollector.batchCompleted threw for batch %s", parentId);
+          }
+        };
+    if (committed.durable()) count.run();
+    else AfterCommitActions.runOrWarn(afterCommitRegistrar, "batch completion metric", count);
 
     foldMismatches.remove(parentId);
     if (durableEnabled) {
@@ -878,32 +883,6 @@ public class BatchService {
     }
   }
 
-  private boolean update(JobEntity child, boolean jobSuccessful) {
-    UUID parentId = child.getDependsOn();
-    if (parentId == null) {
-      return false;
-    }
-
-    if (jobSuccessful && child.getExecutionDurationMs() != null) {
-      batchStore.addChildExecutionTime(parentId, child.getExecutionDurationMs());
-    }
-
-    BatchProgress progress;
-    if (jobSuccessful) {
-      progress = batchStore.incrementCompletedAtomic(parentId);
-    } else {
-      progress = batchStore.incrementFailedAtomic(parentId);
-    }
-
-    if (progress == null) {
-      log.warnf("Batch %s not found during update", parentId);
-      return false;
-    }
-
-    return afterChildCompletion(progress);
-  }
-
-  /** Processes a counter snapshot already committed with its child's terminal transition. */
   // JTA may still associate the completed transaction with an afterCompletion callback thread.
   // Suspend it before reading counters or committing the synthetic parent's completion.
   @Transactional(Transactional.TxType.NOT_SUPPORTED)

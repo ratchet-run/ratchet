@@ -47,7 +47,6 @@ public class DocumentStoreTestCleanupStrategy implements TestCleanupStrategy {
           "scheduler_resource_waiter",
           "scheduler_resource_permit",
           "scheduler_job_tag",
-          "scheduler_batch_metrics",
           "scheduler_batch",
           "scheduler_job_archive",
           "scheduler_business_key_reservation",

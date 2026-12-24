@@ -51,15 +51,15 @@ class BatchProgressIT extends BaseDocumentStoreIT {
       store().save(newBatchChildJob());
     }
 
-    BatchProgress p1 = store().incrementCompletedAtomic(batchId);
+    BatchProgress p1 = store().incrementCompletedAtomic(batchId, 0L);
     assertNotNull(p1);
     assertEquals(1, p1.completedItems());
     assertEquals(3, p1.totalItems());
 
-    BatchProgress p2 = store().incrementCompletedAtomic(batchId);
+    BatchProgress p2 = store().incrementCompletedAtomic(batchId, 0L);
     assertEquals(2, p2.completedItems());
 
-    BatchProgress p3 = store().incrementCompletedAtomic(batchId);
+    BatchProgress p3 = store().incrementCompletedAtomic(batchId, 0L);
     assertEquals(3, p3.completedItems());
     assertEquals(3, p3.totalItems());
   }
@@ -76,7 +76,7 @@ class BatchProgressIT extends BaseDocumentStoreIT {
     try {
       List<Callable<BatchProgress>> increments = new ArrayList<>();
       for (int i = 0; i < 25; i++) {
-        increments.add(() -> store().incrementCompletedAtomic(batchId));
+        increments.add(() -> store().incrementCompletedAtomic(batchId, 0L));
       }
 
       List<Future<BatchProgress>> results = executor.invokeAll(increments);
@@ -99,9 +99,9 @@ class BatchProgressIT extends BaseDocumentStoreIT {
     batch.setTotalItems(3);
     store().saveBatch(batch);
 
-    store().incrementCompletedAtomic(batchId);
-    store().incrementFailedAtomic(batchId);
-    store().incrementCompletedAtomic(batchId);
+    store().incrementCompletedAtomic(batchId, 0L);
+    store().incrementFailedAtomic(batchId, 0L);
+    store().incrementCompletedAtomic(batchId, 0L);
 
     Optional<BatchEntity> found = store().findBatchById(batchId);
     assertTrue(found.isPresent());
@@ -115,9 +115,10 @@ class BatchProgressIT extends BaseDocumentStoreIT {
     UUID missing = UuidV7Factory.create();
 
     IllegalStateException completed =
-        assertThrows(IllegalStateException.class, () -> store().incrementCompletedAtomic(missing));
+        assertThrows(
+            IllegalStateException.class, () -> store().incrementCompletedAtomic(missing, 0L));
     IllegalStateException failed =
-        assertThrows(IllegalStateException.class, () -> store().incrementFailedAtomic(missing));
+        assertThrows(IllegalStateException.class, () -> store().incrementFailedAtomic(missing, 0L));
 
     assertTrue(completed.getMessage().contains(missing.toString()));
     assertTrue(failed.getMessage().contains(missing.toString()));
@@ -131,11 +132,11 @@ class BatchProgressIT extends BaseDocumentStoreIT {
     batch.setTotalItems(2);
     store().saveBatch(batch);
 
-    store().incrementCompletedAtomic(batchId);
+    store().incrementCompletedAtomic(batchId, 0L);
     boolean ready1 = store().markBatchCompleteIfReady(batchId);
     assertFalse(ready1);
 
-    store().incrementCompletedAtomic(batchId);
+    store().incrementCompletedAtomic(batchId, 0L);
     boolean ready2 = store().markBatchCompleteIfReady(batchId);
     assertTrue(ready2);
 
