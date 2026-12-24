@@ -87,6 +87,10 @@ public class RetryBufferDrainer {
     startPeriodic(scheduler, null);
   }
 
+  /**
+   * Each tick also retries one due guarded outcome and one due claim release inline. The release
+   * executor drains the rest once it starts running tasks.
+   */
   public void startWithGuardedOutcomeRecovery(
       ScheduledExecutorService scheduler, Runnable recoverGuardedOutcome) {
     startPeriodic(scheduler, recoverGuardedOutcome);

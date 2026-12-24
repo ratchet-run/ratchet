@@ -162,12 +162,12 @@ class AttemptWrites {
     }
   }
 
-  /** Retries one refused guarded outcome write and one refused claim release if due. */
+  /** Retries one due write of each kind inline and offers the rest to the release executor. */
   void recoverGuardedOutcome() {
     try {
       outcomes.recoverGuardedOutcome();
     } finally {
-      claims.recoverOne();
+      claims.recoverRetained();
     }
   }
 
@@ -197,12 +197,12 @@ class AttemptWrites {
    * fails, so at most the attempts this node ended during the outage.
    *
    * <p>If the release executor refuses a task, the timer tries to submit it again. A stopping
-   * executor leaves a new release with its caller. While the runtime's retry buffer tick runs, a
-   * release that both executors refuse waits for that tick. The tick retries it when due until the
-   * release lands, the watchdog revokes the attempt, finalization admission closes or the node
-   * stops. When the node stops, recovery drops retained entries and runs their dropped callbacks.
-   * Entries still scheduled on an executor may never run a callback. Shutdown reset or orphan
-   * recovery handles unwritten rows, and orphan recovery closes stale execution rows.
+   * executor leaves a new release with its caller. If both executors refuse, the retry buffer tick
+   * runs one due release inline and offers the rest to the release executor. They stay available to
+   * the tick until the executor starts the drain. When the node stops, recovery drops retained
+   * entries and runs their dropped callbacks. Entries still scheduled on an executor may never run
+   * a callback. Shutdown reset or orphan recovery handles unwritten rows, and orphan recovery
+   * closes stale execution rows.
    */
   boolean handOffClaim(
       UUID jobId,

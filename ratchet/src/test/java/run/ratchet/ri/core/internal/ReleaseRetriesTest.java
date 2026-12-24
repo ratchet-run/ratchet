@@ -52,6 +52,56 @@ import run.ratchet.store.spi.JobRetryStore;
 class ReleaseRetriesTest {
 
   @Test
+  void oneRecoveryTickRestartsAThousandRefusedGuardedWrites() {
+    var executor = mock(ScheduledExecutorService.class);
+    var timer = mock(ScheduledExecutorService.class);
+    for (var service : List.of(executor, timer)) {
+      doThrow(new RejectedExecutionException("busy"))
+          .when(service)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+    }
+    AtomicLong clock = new AtomicLong();
+    Duration delay = Duration.ofSeconds(1);
+    ReleaseRetries retries =
+        new ReleaseRetries(
+            2,
+            () -> executor,
+            () -> timer,
+            Policy.untilReleased(delay, delay),
+            clock::get,
+            "outcomes",
+            "recovery",
+            WARN);
+    List<Integer> writes = new ArrayList<>();
+    retries.startGuardedRecovery(this);
+    try {
+      for (int i = 0; i < 1000; i++) {
+        int key = i;
+        assertEquals(
+            ReleaseRetries.Result.ACCEPTED,
+            retries.deferGuarded(
+                new ReleaseRetries.Release(key, "write", "recovery", WARN, () -> writes.add(key))));
+      }
+      ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+      doAnswer(
+              invocation -> {
+                tasks.add(invocation.getArgument(0));
+                return null;
+              })
+          .when(executor)
+          .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+      clock.set(delay.toNanos());
+      retries.recoverGuardedOutcome();
+      assertEquals(List.of(0), writes);
+      while (!tasks.isEmpty()) tasks.remove().run();
+      assertEquals(1000, writes.size());
+      for (int i = 0; i < writes.size(); i++) assertEquals(i, writes.get(i));
+    } finally {
+      retries.stopGuardedRecovery(this);
+    }
+  }
+
+  @Test
   void outcomeWritesAreDistinctEvenWithSameDescription() {
     ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
     ArrayDeque<Runnable> tasks = new ArrayDeque<>();

@@ -34,6 +34,7 @@ import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
+import run.ratchet.api.Nullable;
 
 /** One due-ordered, budgeted retry drain for a kind of store write. */
 final class RetryDrain {
@@ -383,23 +384,33 @@ final class RetryDrain {
     notifyDropped(dropped);
   }
 
-  /** Runs one due write on the existing periodic tick after its original scheduling failed. */
-  void recoverOne() {
+  /** Runs one due write inline and offers the rest to the release executor. */
+  void recoverRetained() {
     if (Thread.currentThread().isInterrupted()) return;
-    Entry entry;
+    Entry entry = null;
     synchronized (lock) {
-      Entry next = retained.peek();
-      if (recovery != Recovery.RUNNING
-          || running >= parallelism
-          || next == null
-          || next.due - clock.getAsLong() > 0) return;
-      entry = retained.remove();
-      running++;
+      if (recovery != Recovery.RUNNING || running >= parallelism || retained.isEmpty()) return;
+      if (retained.peek().due - clock.getAsLong() <= 0) {
+        entry = retained.remove();
+        running++;
+      }
     }
+    if (entry != null) {
+      try {
+        runEntry(entry);
+      } finally {
+        finishTick();
+      }
+    }
+    synchronized (lock) {
+      if (retained.isEmpty() || running >= parallelism || Thread.currentThread().isInterrupted())
+        return;
+    }
+    // A probe owns no entries and leaves any timer backoff alone.
     try {
-      runEntry(entry);
-    } finally {
-      finishTick();
+      scheduler.get().schedule(() -> tick(null), 0, TimeUnit.NANOSECONDS);
+    } catch (RuntimeException refused) {
+      // The next periodic tick can still make progress inline.
     }
   }
 
@@ -413,11 +424,29 @@ final class RetryDrain {
     notifyDropped(dropped);
   }
 
-  private void tick(Ticket ticket) {
+  private void tick(@Nullable Ticket ticket) {
     synchronized (lock) {
-      if (armed != ticket) return;
-      armed = null;
-      if (running >= parallelism) return;
+      if (ticket == null) {
+        // A managed executor can accept a probe without running it. Transfer ownership only
+        // here, under the same lock that stopRecovery uses to drop retained entries.
+        if (recovery != Recovery.RUNNING
+            || retained.isEmpty()
+            || running >= parallelism
+            || Thread.currentThread().isInterrupted()) return;
+        // A running probe ends refusal backoff so the next batch can start immediately.
+        if (armed != null && armed.timer) cancelArmed();
+        refusalDelay = 0;
+        stoppingLogged = false;
+        while (!retained.isEmpty()) {
+          Entry entry = retained.remove();
+          entry.retained = false;
+          queue.add(entry);
+        }
+      } else {
+        if (armed != ticket) return;
+        armed = null;
+        if (running >= parallelism) return;
+      }
       running++;
       long now = clock.getAsLong();
       long lag = queue.isEmpty() ? 0 : Math.max(0, now - queue.peek().due);

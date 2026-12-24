@@ -187,6 +187,140 @@ class RetryDrainTest {
     }
   }
 
+  private final List<RetryDrain.Entry> entries = new ArrayList<>();
+  private final List<Integer> completed = new ArrayList<>();
+  private final List<Integer> abandoned = new ArrayList<>();
+
+  private void refuse(ScheduledExecutorService service) {
+    doThrow(new RejectedExecutionException("busy"))
+        .when(service)
+        .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+  }
+
+  private void retain(int count) {
+    refuse(executor);
+    refuse(timer);
+    drain.startRecovery(this);
+    for (int key = 0; key < count; key++) {
+      int id = key;
+      var entry = drain.reserve(id, () -> abandoned.add(id), () -> true);
+      entries.add(entry);
+      assertTrue(
+          drain.schedule(
+              entry,
+              0,
+              () -> {
+                completed.add(id);
+                return null;
+              }));
+    }
+  }
+
+  @Test
+  void runningProbeCanContinuePastTheItemBudgetWithALiveTimer() {
+    retain(RetryDrain.MAX_ITEMS + 2);
+    capture(timer, timers);
+    add("ordinary", 0, () -> null);
+    Task backoff = timers.getFirst();
+    capture(executor, tasks);
+    drain.recoverRetained();
+    assertFalse(backoff.future().isCancelled());
+    runNext();
+    assertEquals(1 + RetryDrain.MAX_ITEMS, completed.size());
+    while (!tasks.isEmpty()) runNext();
+    assertEquals(2 + RetryDrain.MAX_ITEMS, completed.size());
+    assertTrue(abandoned.isEmpty());
+  }
+
+  @Test
+  void refusedProbeLeavesTimerBackoffAndInlineProgressIntact() {
+    retain(4);
+    capture(timer, timers);
+    add("ordinary", 0, () -> null);
+    Task backoff = timers.getFirst();
+    for (int i = 1; i <= 4; i++) {
+      drain.recoverRetained();
+      assertEquals(i, completed.size());
+    }
+    assertEquals(List.of(0, 1, 2, 3), completed);
+    assertEquals(1, timers.size());
+    assertFalse(backoff.future().isCancelled());
+    verify(executor, times(8)).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+  }
+
+  @Test
+  void acceptedButUnstartedProbeLeavesAllWritesAvailableInline() {
+    retain(4);
+    capture(executor, tasks);
+    for (int i = 1; i <= 4; i++) {
+      drain.recoverRetained();
+      assertEquals(i, completed.size());
+    }
+    assertFalse(tasks.isEmpty());
+    while (!tasks.isEmpty()) runNext();
+    assertEquals(List.of(0, 1, 2, 3), completed);
+  }
+
+  @Test
+  void stopWhileTheFirstMovedWriteRunsLeavesTheRestQueued() throws Exception {
+    retain(4);
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch resume = new CountDownLatch(1);
+    entries.get(1).attempt =
+        () -> {
+          started.countDown();
+          await(resume);
+          completed.add(1);
+          return null;
+        };
+    capture(executor, tasks);
+    drain.recoverRetained();
+    FutureTask<Void> work = new FutureTask<>(next(tasks).run(), null);
+    new Thread(work).start();
+    try {
+      awaitSoon(started);
+      drain.stopRecovery(this);
+      assertTrue(abandoned.isEmpty());
+    } finally {
+      resume.countDown();
+      work.get(5, TimeUnit.SECONDS);
+    }
+    while (!tasks.isEmpty()) runNext();
+    assertEquals(List.of(0, 1, 2, 3), completed);
+    assertTrue(abandoned.isEmpty());
+  }
+
+  @Test
+  void refusalDuringDrainRetainsTheRemainingWritesAgain() {
+    retain(4);
+    capture(executor, tasks);
+    drain.recoverRetained();
+    refuse(executor);
+    runNext();
+    assertEquals(List.of(0, 1), completed);
+    capture(executor, tasks);
+    drain.recoverRetained();
+    runNext();
+    assertEquals(List.of(0, 1, 2, 3), completed);
+    assertTrue(abandoned.isEmpty());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void stopBeforeOrAfterProbeTakesOwnership(boolean stopFirst) {
+    retain(4);
+    capture(executor, tasks);
+    drain.recoverRetained();
+    if (stopFirst) drain.stopRecovery(this);
+    runNext();
+    drain.stopRecovery(this);
+    while (!tasks.isEmpty()) runNext();
+    assertEquals(stopFirst ? List.of(0) : List.of(0, 1, 2, 3), completed);
+    assertEquals(stopFirst ? List.of(1, 2, 3) : List.of(), abandoned);
+    for (var entry : entries)
+      assertEquals(abandoned.contains(entry.key), entry.refusedDuringShutdown);
+  }
+
   @Test
   void parallelismRejectsZero() {
     assertThrows(IllegalArgumentException.class, () -> realDrain(0, executor));
@@ -1096,9 +1230,9 @@ class RetryDrainTest {
           drain.submit("ordinary", 0, e -> attempt, dropped, () -> false));
       verifyNoInteractions(attempt, dropped);
 
-      drain.recoverOne();
+      drain.recoverRetained();
       verify(attempt).run();
-      drain.recoverOne();
+      drain.recoverRetained();
       verifyNoMoreInteractions(attempt);
       verifyNoInteractions(dropped);
     } finally {
@@ -1146,12 +1280,12 @@ class RetryDrainTest {
         .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
 
     clock.set(firstRetryDue - 1);
-    drain.recoverOne();
+    drain.recoverRetained();
     assertEquals(1, writes.get(), "The periodic tick must respect the original due time");
 
     capture(timer, timers);
     clock.set(firstRetryDue);
-    drain.recoverOne();
+    drain.recoverRetained();
     assertEquals(2, writes.get(), "The runtime's tick still owns the write");
     assertTrue(timers.isEmpty(), "A timer becoming available cannot postpone a due recovery");
     verify(timer, times(timerRefusals))
@@ -1161,7 +1295,7 @@ class RetryDrainTest {
 
     drain.stopRecovery(this);
     clock.set(secondRetryDue);
-    drain.recoverOne();
+    drain.recoverRetained();
     assertEquals(2, writes.get());
     verify(guardedDrop).run();
   }
