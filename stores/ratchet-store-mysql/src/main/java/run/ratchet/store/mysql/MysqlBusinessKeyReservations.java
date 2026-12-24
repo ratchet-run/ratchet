@@ -19,6 +19,7 @@ import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.KeyRule;
 import run.ratchet.store.entity.JobEntity;
@@ -121,6 +122,19 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
     FOR UPDATE SKIP LOCKED
     """
         .formatted(placeholders, predicate);
+  }
+
+  // Delete and archive lock the job row before they lock its hold through the owner index. The
+  // release locks the job row first too, so it waits for them before it locks the hold.
+  private static final Optional<String> RELEASE_JOB_LOCK_SQL =
+      Optional.of(
+          """
+          SELECT 1 FROM scheduler_job FORCE INDEX (PRIMARY) WHERE job_id = ? LOCK IN SHARE MODE
+          """);
+
+  @Override
+  protected Optional<String> releaseJobLockSql() {
+    return RELEASE_JOB_LOCK_SQL;
   }
 
   // InnoDB lets an insert reuse a deleted row that purge has not removed yet. The insert locks

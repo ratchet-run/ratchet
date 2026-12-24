@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import run.ratchet.store.internal.NativeQueries;
@@ -99,6 +100,15 @@ public abstract class SqlBusinessKeyReservations {
 
   protected String deleteSingleHoldSql() {
     return deleteHoldSql("held_until IS NOT NULL");
+  }
+
+  /**
+   * A locking read of the hold's job row, bound to the job id, that {@link #releaseBusinessKeyHold}
+   * runs before it reads the hold. The release goes on whether or not the job row exists. Empty
+   * means the release does not lock the job row.
+   */
+  protected Optional<String> releaseJobLockSql() {
+    return Optional.empty();
   }
 
   /**
@@ -204,6 +214,12 @@ public abstract class SqlBusinessKeyReservations {
         "release_business_key_hold",
         () -> {
           try {
+            releaseJobLockSql()
+                .ifPresent(
+                    sql ->
+                        NativeQueries.create(ctx.em(), sql)
+                            .setParameter(1, codec.uuid(jobId))
+                            .getResultList());
             // Read without locking the owner index. Lock and delete through the primary key.
             String selectSql =
                 """

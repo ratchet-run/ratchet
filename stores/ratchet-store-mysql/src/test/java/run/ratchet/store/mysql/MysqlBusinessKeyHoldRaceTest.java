@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.mysql;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -104,7 +105,7 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
                 insert.set(
                     executor.submit(
                         () -> {
-                          waitForReleaseToBlockOrReturn(sessionId, returned);
+                          waitForLockWaitOrReturn(sessionId, returned);
                           return insertReservation(inserter, key);
                         }));
               }
@@ -180,7 +181,7 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
                   }
                 });
         assertTrue(
-            waitForReleaseToBlockOrReturn(sessionId.get(30, TimeUnit.SECONDS), returned),
+            waitForLockWaitOrReturn(sessionId.get(30, TimeUnit.SECONDS), returned),
             "The release must wait for the transaction that locks the hold");
         locker.commit();
         assertTrue(release.get(30, TimeUnit.SECONDS));
@@ -198,6 +199,84 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
         }
       }
     }
+  }
+
+  @Test
+  void releaseDoesNotDeadlockWithADeleteOfTheHeldJob() throws Exception {
+    // A delete locks the job row, then the hold through the owner index. The release locks the job
+    // row first, so the delete waits for it. Otherwise the release's delete of the hold waits for
+    // the owner index while the delete waits for the hold, and the two deadlock.
+    var store = fixture.store();
+    String key = "deleted-hold-" + UUID.randomUUID();
+    var job = fixture.newPendingJob();
+    job.setBusinessKey(key);
+    store.create(job);
+    var id = job.getId();
+    var claimed = store.claimNextBatch(1, "deleted-hold-node");
+    assertEquals(1, claimed.size());
+    assertEquals(id, claimed.get(0).getId());
+    long claimSeq = claimed.get(0).getClaimSeq();
+    assertTrue(store.cancelRunningJob(id, Instant.now().plusSeconds(3600)));
+
+    var executor = Executors.newSingleThreadExecutor();
+    try {
+      var failures = new CopyOnWriteArrayList<String>();
+      fixture.observeTransientFailures((method, failure) -> failures.add(method));
+      Thread caller = Thread.currentThread();
+      var deleteThread = new AtomicReference<Thread>();
+      var sessionId = new CompletableFuture<Long>();
+      var fired = new AtomicBoolean();
+      var returned = new AtomicBoolean();
+      var delete = new AtomicReference<Future<String>>();
+      fixture.observeNativeQueries(
+          (sql, event) -> {
+            if (Thread.currentThread() == deleteThread.get()
+                && event.completed()
+                && !sessionId.isDone()) {
+              sessionId.complete(fixture.currentSessionId("SELECT CONNECTION_ID()"));
+            }
+            if (Thread.currentThread() == caller
+                && isReleaseLockRead(sql, event)
+                && fired.compareAndSet(false, true)) {
+              delete.set(
+                  executor.submit(
+                      () -> {
+                        deleteThread.set(Thread.currentThread());
+                        try {
+                          store.delete(id);
+                          return "deleted";
+                        } catch (IllegalStateException e) {
+                          return "refused";
+                        } finally {
+                          returned.set(true);
+                        }
+                      }));
+              boolean blocked =
+                  assertDoesNotThrow(
+                      () -> waitForLockWaitOrReturn(sessionId.get(30, TimeUnit.SECONDS), returned));
+              assertTrue(blocked, "The delete must wait for the release");
+            }
+          });
+
+      assertTrue(store.releaseBusinessKeyHold(id, claimSeq));
+      assertTrue(fired.get(), "The locking hold read must trigger the delete");
+      assertEquals("deleted", delete.get().get(30, TimeUnit.SECONDS));
+      assertEquals(0, countReservations(key));
+      assertTrue(failures.isEmpty(), "Transient store failures: " + failures);
+    } finally {
+      fixture.observeNativeQueries((sql, event) -> {});
+      fixture.observeTransientFailures((method, failure) -> {});
+      executor.shutdownNow();
+      assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
+    }
+  }
+
+  private static boolean isReleaseLockRead(String sql, NativeQueryEvent event) {
+    if (!event.completed() || !event.operation().equals("getResultList")) return false;
+    String normalized = sql.replaceAll("\\s+", " ").trim().toUpperCase(Locale.ROOT);
+    return normalized.startsWith(
+            "SELECT 1 FROM SCHEDULER_BUSINESS_KEY_RESERVATION FORCE INDEX (PRIMARY)")
+        && normalized.contains("FOR UPDATE SKIP LOCKED");
   }
 
   private static boolean isUnlockedHoldRead(String sql, NativeQueryEvent event) {
@@ -230,8 +309,8 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
     }
   }
 
-  // True once the release waits for a row lock. False if it returns or 10 seconds pass first.
-  private static boolean waitForReleaseToBlockOrReturn(long sessionId, AtomicBoolean returned)
+  // True once the session waits for a row lock. False if the call returns or 10 seconds pass first.
+  private static boolean waitForLockWaitOrReturn(long sessionId, AtomicBoolean returned)
       throws SQLException, InterruptedException {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     try (var root =
