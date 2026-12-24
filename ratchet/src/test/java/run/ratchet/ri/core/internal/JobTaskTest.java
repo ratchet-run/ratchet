@@ -4245,6 +4245,138 @@ class JobTaskTest {
   }
 
   @Test
+  void shutdownSavesBeforeResetWhileWorkerStartsFinalFlush() throws Exception {
+    var scenario = pendingContinuationCheckpoint();
+    var attempt = scenario.attempt();
+    var reset = new AtomicBoolean();
+    var saved = new AtomicBoolean();
+    when(scenario
+            .store()
+            .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L)))
+        .thenAnswer(
+            call -> {
+              if (reset.get()) return StateWriteResult.SUPERSEDED;
+              saved.set(true);
+              return StateWriteResult.UPDATED;
+            });
+    beforeWorkerFlush(
+        writer -> {
+          Assertions.assertTrue(attempt.beginFinalStateFlush());
+          runDuringWorkerPause(writer::flushForShutdown);
+          reset.set(true);
+          writer.flushFinal();
+        });
+
+    jobTask.call();
+
+    Assertions.assertTrue(reset.get());
+    Assertions.assertTrue(saved.get(), "Shutdown must save before the claim reset");
+    verify(observabilityFacade, never()).recordFinalStateWriteLost(anyString());
+  }
+
+  @Test
+  void watchdogSavesDuringContinuationRetryWait() throws Exception {
+    var scenario = pendingContinuationCheckpoint();
+    var attempt = scenario.attempt();
+    when(scenario.store().initState(eq(JOB_UUID), anyString(), anyString(), eq(7L)))
+        .thenThrow(new RatchetTransientStoreException("store failed"))
+        .thenReturn(StateWriteResult.UPDATED);
+    jobTask.setRetrySleeper(
+        ms -> {
+          Assertions.assertTrue(attempt.claimTimeoutForWatchdog());
+          runDuringWorkerPause(attempt::flushStateQuietly);
+        });
+
+    jobTask.call();
+
+    verify(scenario.store(), times(2))
+        .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), contains("pending"), eq(7L));
+    verify(observabilityFacade, never()).recordFinalStateWriteLost(anyString());
+  }
+
+  @Test
+  void shutdownSavesWhileWatchdogTaskIsQueued() throws Exception {
+    var scenario = pendingContinuationCheckpoint();
+    var attempt = scenario.attempt();
+    var admission = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(admission);
+    beforeWorkerFlush(
+        writer -> {
+          Assertions.assertTrue(attempt.claimTimeoutForWatchdog());
+          admission.close();
+          runDuringWorkerPause(writer::flushForShutdown);
+        });
+
+    jobTask.call();
+
+    verify(scenario.store())
+        .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), contains("pending"), eq(7L));
+    verify(observabilityFacade, never()).recordFinalStateWriteLost(anyString());
+  }
+
+  private void beforeWorkerFlush(Consumer<JobCheckpointWriter> action) {
+    // The second status read checks for cancellation after the body returns.
+    when(jobStore.getJobStatus(JOB_UUID))
+        .thenReturn(JobStatus.RUNNING)
+        .thenAnswer(
+            call -> {
+              var writer = ArgumentCaptor.forClass(JobCheckpointWriter.class);
+              verify(jobStateFlusher).markDirty(writer.capture());
+              action.accept(writer.getValue());
+              return JobStatus.RUNNING;
+            });
+  }
+
+  private static void runDuringWorkerPause(Runnable action) {
+    var task = new FutureTask<Void>(action, null);
+    new Thread(task).start();
+    try {
+      Assertions.assertDoesNotThrow(() -> task.get(5, TimeUnit.SECONDS));
+    } finally {
+      task.cancel(true);
+    }
+  }
+
+  private ContinuationScenario pendingContinuationCheckpoint() throws Exception {
+    var scenario =
+        continuationScenario(
+            () -> {
+              JobContext.current().checkpoint("pending");
+              checkpointCommit.run();
+              JobContext.current().requestContinuation();
+            },
+            2);
+    when(checkpointRegistrar.registerAfterCommit(any()))
+        .thenAnswer(
+            call -> {
+              checkpointCommit = call.getArgument(0);
+              return AfterCommitRegistrar.Result.REGISTERED;
+            });
+    lenient()
+        .when(scenario.store().initState(eq(JOB_UUID), anyString(), anyString(), eq(7L)))
+        .thenReturn(StateWriteResult.UPDATED);
+    return scenario;
+  }
+
+  @Test
+  void shutdownAndWorkerCountTheSameCheckpointLossOnce() throws Exception {
+    JobStateStore state =
+        runWithShutdownDrain(
+            store -> {
+              when(store.initState(
+                      eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L)))
+                  .thenThrow(new IllegalStateException("store failed"));
+              when(store.initState(
+                      eq(JOB_UUID), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L)))
+                  .thenReturn(StateWriteResult.UPDATED);
+            });
+
+    verify(state, times(2))
+        .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L));
+    verify(observabilityFacade).recordFinalStateWriteLost("checkpoint");
+  }
+
+  @Test
   void workerSavesItsLastStateAfterAShutdownDrain() throws Exception {
     JobStateStore state =
         runWithShutdownDrain(

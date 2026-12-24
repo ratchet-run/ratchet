@@ -18,6 +18,7 @@ package run.ratchet.ri.core.internal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Objects;
 import java.util.Optional;
@@ -46,12 +47,14 @@ final class Attempt {
   private static final Logger timeoutLog = Logger.getLogger(JobTimeoutHandler.class);
   private volatile @Nullable Runnable stateFlush;
   private volatile boolean finalStateFlush;
+  private @Nullable Set<String> reportedStateLosses;
 
   void attachStateFlush(Runnable hook) {
     stateFlush = hook;
   }
 
-  // The worker and the watchdog share one final save. No lock spans a retry wait.
+  // Stops periodic writes and a second worker flush. Shutdown and the watchdog
+  // can still save pending state while the worker waits to retry.
   synchronized boolean beginFinalStateFlush() {
     if (finalStateFlush) return false;
     finalStateFlush = true;
@@ -60,6 +63,11 @@ final class Attempt {
 
   boolean finalStateFlushStarted() {
     return finalStateFlush;
+  }
+
+  synchronized boolean firstStateLoss(String kind) {
+    if (reportedStateLosses == null) reportedStateLosses = new HashSet<>();
+    return reportedStateLosses.add(kind);
   }
 
   boolean finalizationOpen() {

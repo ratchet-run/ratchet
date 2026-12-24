@@ -787,18 +787,19 @@ public class JobTask implements Callable<Void> {
 
   private boolean ownsState(StateFlush source) {
     if (attempt.isUserCancelRequested()) return false;
-    // The watchdog revokes the worker before saving the timed-out claim's state.
+    // Shutdown can drain a revoked claim while the watchdog task is queued.
     return !attempt.isSuperseded()
-        || (source == StateFlush.WATCHDOG && attempt.outcome().isWatchdogTimeoutOwner());
+        || ((source == StateFlush.WATCHDOG || source == StateFlush.SHUTDOWN)
+            && attempt.outcome().isWatchdogTimeoutOwner());
   }
 
   private void flushWritersQuietly(StateFlush source) {
     if (attempt == null || !ownsState(source)) return;
-    // A worker that is already finishing must still save before it commits, so shutdown leaves
-    // the final save to it. The writer's I/O lock keeps the two in order.
-    if (source == StateFlush.SHUTDOWN
-        ? attempt.finalStateFlushStarted()
-        : !attempt.beginFinalStateFlush()) return;
+    // Each writer checks for pending state under its I/O lock.
+    if (source != StateFlush.SHUTDOWN) {
+      boolean first = attempt.beginFinalStateFlush();
+      if (!first && source != StateFlush.WATCHDOG) return;
+    }
     if (checkpointWriter != null && !flushWriter("checkpoint", checkpointWriter, source)) return;
     if (source != StateFlush.SHUTDOWN && progressWriter != null && ownsState(source))
       flushWriter("progress", progressWriter, source);
@@ -821,8 +822,10 @@ public class JobTask implements Callable<Void> {
             && AttemptCompletions.isTransientStoreFailure(failure)
             && waitForStateRetry(100L * tries)) continue;
         if (!ownsState(source)) return false;
-        log.warnf(failure, "Final %s flush failed for job %s", kind, getJobId());
-        observabilityFacade.recordFinalStateWriteLost(kind);
+        if (attempt.firstStateLoss(kind)) {
+          log.warnf(failure, "Final %s flush failed for job %s", kind, getJobId());
+          observabilityFacade.recordFinalStateWriteLost(kind);
+        }
         return true;
       } finally {
         if (interrupted) Thread.currentThread().interrupt();
