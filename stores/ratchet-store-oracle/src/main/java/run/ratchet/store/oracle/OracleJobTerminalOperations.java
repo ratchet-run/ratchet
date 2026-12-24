@@ -24,6 +24,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.sql.SqlAttemptIncrement;
@@ -199,7 +200,8 @@ final class OracleJobTerminalOperations
       boolean succeeded =
           markJobSucceeded(jobId, resultJson, resultType, start, end, durationMs, queueWaitMs);
       if (succeeded) {
-        batches.incrementCompletedAtomic(batchId, durationMs == null ? 0L : durationMs);
+        batches.incrementCompletedAtomic(
+            batchId, JobCompletionPlan.batchContributionMs(durationMs));
       }
       return succeeded;
     } catch (RuntimeException e) {

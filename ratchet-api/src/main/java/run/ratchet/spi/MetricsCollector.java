@@ -43,9 +43,9 @@ public interface MetricsCollector {
   void jobCompleted(UUID jobId, JobType type, long executionTimeMs);
 
   /**
-   * Reports a committed batch, including one that failed. Cancelled batches are excluded. Divide
-   * the sum of the children's last attempt times by positive elapsed time to get the average number
-   * of children running at once.
+   * Reports a committed batch, including one that failed. Cancelled batches are excluded. If
+   * elapsed time is positive, divide combined child run time by elapsed time to get the average
+   * number of children running at once. Only each child's final attempt counts.
    */
   default void batchCompleted(
       int size, int succeeded, int failed, long elapsedMs, long childRunTimeMs) {}

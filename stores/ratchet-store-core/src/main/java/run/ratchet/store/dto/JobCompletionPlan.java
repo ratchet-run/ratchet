@@ -55,6 +55,14 @@ public record JobCompletionPlan(
     boolean guardBatchAssociation) {
 
   public long childRunTimeMs() {
+    return batchContributionMs(childExecutionDurationMs());
+  }
+
+  public static long batchContributionMs(@Nullable Number durationMs) {
+    return durationMs == null ? 0L : Math.max(0L, durationMs.longValue());
+  }
+
+  public long childExecutionDurationMs() {
     return durationMs == null
             || expectedStatus == JobStatus.WAITING
             || terminalStatus == JobStatus.CANCELED

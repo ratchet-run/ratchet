@@ -139,7 +139,8 @@ restart after migration.** Replace it with a 0.7.1 node.
 
 MongoDB needs no backfill. A missing field counts as zero. On every store, the combined
 child run time can be too low for batches in progress during the upgrade. Older workers
-count finished children without adding their run time.
+count finished children without adding their run time. Retrying a child that failed on an
+older node also subtracts time that the node never added.
 
 Remove `run.ratchet.store.entity.BatchMetricsEntity` from `persistence.xml` and any ORM
 mapping files you maintain. Ratchet supplies the updated mappings. Custom stores must

@@ -147,8 +147,8 @@ Cancelled batches produce no sample. Each child contributes only its final attem
 a failure or hard timeout. Orphan recovery, signal timeouts and cancelled children contribute zero.
 
 Divide combined child run time by elapsed time when elapsed time is positive. The result is the
-average number of children running at once. For example, 12 seconds of child work in a batch
-that took 4 seconds gives an average of 3.
+average number of children running at once, counting only each child's final attempt.
+For example, 12 seconds of final attempts in a batch that took 4 seconds gives an average of 3.
 
 A successful batch adds one sample of its own to `ratchet.jobs.completed` and `ratchet.jobs.duration`. The sample uses `type=BATCH`, the same as the items in the batch. Its duration is the time from creating the batch to its completion. That includes time in the queue, retries and pauses, so it is often much longer than the time for one item. An empty batch records 0. A failed batch adds no sample to these two job meters.
 

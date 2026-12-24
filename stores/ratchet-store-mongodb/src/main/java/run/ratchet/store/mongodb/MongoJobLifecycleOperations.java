@@ -403,7 +403,7 @@ final class MongoJobLifecycleOperations
                   }
                   reservations.releaseByOwner(session, jobId);
                   batches.incrementCompletedAtomic(
-                      session, batchId, durationMs == null ? 0L : durationMs);
+                      session, batchId, JobCompletionPlan.batchContributionMs(durationMs));
                   return true;
                 },
                 TRANSACTION_OPTIONS);
@@ -1177,7 +1177,7 @@ final class MongoJobLifecycleOperations
   private record Failures(int count, long durationMs) {
     static Failures of(Document job) {
       Number duration = (Number) job.get(EXECUTION_DURATION_MS);
-      return new Failures(1, duration == null ? 0L : duration.longValue());
+      return new Failures(1, JobCompletionPlan.batchContributionMs(duration));
     }
 
     Failures plus(Failures other) {

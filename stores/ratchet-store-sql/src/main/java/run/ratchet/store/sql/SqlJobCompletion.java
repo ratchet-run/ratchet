@@ -192,7 +192,7 @@ public final class SqlJobCompletion {
                       plan.errorMessage(),
                       plan.attempts(),
                       plan.expectedClaimSeq(),
-                      plan.batchId() == null ? null : plan.childRunTimeMs());
+                      plan.batchId() == null ? null : plan.childExecutionDurationMs());
           case CANCELED -> store.cancelJob(plan.jobId());
           default -> throw new IllegalArgumentException("Not a terminal status");
         };

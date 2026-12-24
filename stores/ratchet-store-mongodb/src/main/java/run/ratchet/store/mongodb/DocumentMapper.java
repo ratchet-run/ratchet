@@ -76,7 +76,6 @@ public final class DocumentMapper {
   private static final String DEFAULT_ZONE_ID = "UTC";
   private static final int DEFAULT_COUNT = 0;
   private static final int DEFAULT_VERSION = 0;
-  private static final long DEFAULT_DURATION_MS = 0L;
 
   private DocumentMapper() {}
 

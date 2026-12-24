@@ -106,7 +106,7 @@ final class MongoCompletionOperations {
                         EXECUTION_DURATION_MS,
                         plan.batchId() == null
                             ? plan.durationMs()
-                            : Long.valueOf(plan.childRunTimeMs())),
+                            : Long.valueOf(plan.childExecutionDurationMs())),
                     set(QUEUE_WAIT_MS, plan.queueWaitMs()),
                     set(TERMINATED_AT, DocumentMapper.toDate(now)),
                     set(UPDATED_AT, DocumentMapper.toDate(now)),

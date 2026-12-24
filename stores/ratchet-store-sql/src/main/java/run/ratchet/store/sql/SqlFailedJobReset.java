@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.TreeMap;
 import java.util.UUID;
 import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.RowValues;
 
@@ -79,7 +80,7 @@ public final class SqlFailedJobReset {
           """;
 
   private static long duration(Object value) {
-    return value == null ? 0L : ((Number) value).longValue();
+    return JobCompletionPlan.batchContributionMs((Number) value);
   }
 
   private record Failures(int count, long durationMs) {

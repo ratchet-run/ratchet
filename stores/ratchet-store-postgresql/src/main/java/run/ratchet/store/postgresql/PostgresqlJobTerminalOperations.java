@@ -23,6 +23,7 @@ import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.sql.SqlAttemptIncrement;
 import run.ratchet.store.sql.SqlDialectCodec;
@@ -173,7 +174,8 @@ final class PostgresqlJobTerminalOperations
         markJobSucceeded(jobId, resultJson, resultType, start, end, durationMs, queueWaitMs);
     if (succeeded) {
       try {
-        batches.incrementCompletedAtomic(batchId, durationMs == null ? 0L : durationMs);
+        batches.incrementCompletedAtomic(
+            batchId, JobCompletionPlan.batchContributionMs(durationMs));
       } catch (RuntimeException e) {
         throw ctx.translateTransientStoreException(
             "increment completed batch after job success", e);
