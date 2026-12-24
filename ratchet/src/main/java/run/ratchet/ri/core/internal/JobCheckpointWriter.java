@@ -43,15 +43,16 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
   private final PayloadSerializer serializer;
   private final JobStateFlusher flusher;
   private final Runnable removeFromFlusher;
+  private Runnable shutdownFlush = this::flushFinal;
   private final long intervalMs;
-  // Store calls and knownVersion use ioLock; local state uses this monitor.
+  // The I/O lock guards store calls and versions. This monitor guards local state.
   private final Object ioLock = new Object();
   private long localSeq;
   private long durableSeq;
   private @Nullable Pending pending;
   private @Nullable String durableValue;
   private @Nullable String cache;
-  private @Nullable Integer knownVersion;
+  private final FencedStateWrite stateWrite;
   private boolean loaded;
   private final CheckpointSeedSource seedSource;
   private String seedValue;
@@ -102,6 +103,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
     this.seedSource = seedSource;
     this.jobId = jobId;
     this.attempt = attempt;
+    this.stateWrite = new FencedStateWrite(attempt, NAMESPACE);
     this.stateStore = stateStore;
     this.registrar = registrar;
     this.serializer = serializer;
@@ -145,7 +147,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
         if (load) loadState(store);
         synchronized (this) {
           start = cache;
-          startVersion = knownVersion;
+          startVersion = stateWrite.knownVersion;
         }
       } catch (RuntimeException | Error failure) {
         synchronized (this) {
@@ -227,7 +229,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
                   + " unit's transaction rolled back without an error; nothing was saved");
         synchronized (ioLock) {
           synchronized (this) {
-            knownVersion = startVersion == null ? 0 : startVersion + 1;
+            stateWrite.knownVersion = startVersion == null ? 0 : startVersion + 1;
             durableValue = next;
             cache = next;
             loaded = true;
@@ -243,7 +245,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
               loaded = false;
               cache = null;
               durableValue = null;
-              knownVersion = null;
+              stateWrite.knownVersion = null;
             }
           }
         }
@@ -283,6 +285,15 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
     return intervalMs;
   }
 
+  void onShutdown(Runnable flush) {
+    shutdownFlush = flush;
+  }
+
+  @Override
+  public void flushForShutdown() {
+    shutdownFlush.run();
+  }
+
   @Override
   public boolean flushOnShutdown() {
     return true;
@@ -317,7 +328,7 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
           synchronized (this) {
             if (seq <= durableSeq) return;
           }
-          if (fencedWrite(json) == StateWriteResult.SUPERSEDED) {
+          if (stateWrite.write(requireStore(), json) == StateWriteResult.SUPERSEDED) {
             synchronized (this) {
               supersede();
             }
@@ -365,10 +376,10 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
   // Called with ioLock held.
   private Optional<String> loadState(JobStateStore store) {
     var state = store.getState(jobId, NAMESPACE);
-    knownVersion = null;
+    stateWrite.knownVersion = null;
     String storedValue = null;
     if (state.isPresent()) {
-      knownVersion = state.get().version();
+      stateWrite.knownVersion = state.get().version();
       Map<?, ?> decoded = serializer.deserialize(state.get().json(), Map.class);
       Object value = decoded == null ? null : decoded.get("value");
       if (!(value instanceof String text)) {
@@ -396,17 +407,29 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
     }
   }
 
+  @Override
   public void flush() {
+    flush(false);
+  }
+
+  @Override
+  public void flushFinal() {
+    flush(true);
+  }
+
+  private void flush(boolean finalSave) {
     synchronized (ioLock) {
+      if (!finalSave && attempt.finalStateFlushStarted()) return;
       Pending next;
       synchronized (this) {
         if (pending == null || pending.seq() <= durableSeq) return;
         next = pending;
       }
-      StateWriteResult result = fencedWrite(next.json());
+      StateWriteResult result = stateWrite.write(requireStore(), next.json());
       synchronized (this) {
         if (result == StateWriteResult.SUPERSEDED) {
           supersede();
+          if (finalSave) throw superseded();
         } else {
           recordDurable(next);
         }
@@ -430,27 +453,6 @@ public final class JobCheckpointWriter implements JobCheckpoints, FlushableState
     pending = null;
     cache = durableValue;
     close();
-  }
-
-  private StateWriteResult fencedWrite(String json) {
-    JobStateStore store = requireStore();
-    for (int i = 0; i < 5; i++) {
-      if (knownVersion == null) {
-        var state = store.getState(jobId, NAMESPACE);
-        if (state.isPresent()) knownVersion = state.get().version();
-      }
-      StateWriteResult result;
-      if (knownVersion == null) {
-        result = store.initState(jobId, NAMESPACE, json, attempt.claimSeq());
-        if (result == StateWriteResult.UPDATED) knownVersion = 0;
-      } else {
-        result = store.updateState(jobId, NAMESPACE, json, knownVersion, attempt.claimSeq());
-        if (result == StateWriteResult.UPDATED) knownVersion++;
-      }
-      if (result != StateWriteResult.VERSION_CONFLICT) return result;
-      knownVersion = null;
-    }
-    throw new IllegalStateException("Checkpoint version conflicts exhausted for job " + jobId);
   }
 
   private JobStateStore requireStore() {

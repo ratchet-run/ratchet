@@ -45,9 +45,26 @@ final class Attempt {
   private static final Logger log = Logger.getLogger(Attempt.class);
   private static final Logger timeoutLog = Logger.getLogger(JobTimeoutHandler.class);
   private volatile @Nullable Runnable stateFlush;
+  private volatile boolean finalStateFlush;
 
   void attachStateFlush(Runnable hook) {
     stateFlush = hook;
+  }
+
+  // The worker and the watchdog share one final save. No lock spans a retry wait.
+  synchronized boolean beginFinalStateFlush() {
+    if (finalStateFlush) return false;
+    finalStateFlush = true;
+    return true;
+  }
+
+  boolean finalStateFlushStarted() {
+    return finalStateFlush;
+  }
+
+  boolean finalizationOpen() {
+    var admission = finalizationAdmission;
+    return admission == null || admission.isOpen();
   }
 
   void flushStateQuietly() {

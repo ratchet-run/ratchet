@@ -56,6 +56,7 @@ final class AttemptSuccess {
 
   void bodyReturned(Instant start, Object result, @Nullable JobContinuation continuation) {
     if (finishIfCanceled(start)) return;
+    worker.flushStateQuietly();
     if (continuation != null && continuation.delay() != null) {
       worker.continuations().requested(start, result != null, continuation.delay());
     } else {

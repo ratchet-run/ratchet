@@ -37,6 +37,10 @@ final class FinalizationAdmission {
     markStarted.run();
   }
 
+  synchronized boolean isOpen() {
+    return !closed;
+  }
+
   synchronized int close() {
     closed = true;
     return admitted;
