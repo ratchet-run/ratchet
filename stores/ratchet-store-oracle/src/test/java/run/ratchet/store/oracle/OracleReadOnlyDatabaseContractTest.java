@@ -32,7 +32,12 @@ class OracleReadOnlyDatabaseContractTest extends AbstractReadOnlyDatabaseContrac
     return fixture;
   }
 
-  /** Reopening the database ends its sessions, as a role change does. */
+  /**
+   * Reopens the pluggable database in the other mode. With {@code FORCE}, sessions that are open
+   * stay connected: they can still read, and their writes fail with ORA-16000 while the database is
+   * read-only and succeed again once it is writable. The method returns only when a new connection
+   * opens, so the test does not go on before the database accepts connections again.
+   */
   @Override
   protected void setReadOnly(boolean readOnly) throws Exception {
     Properties administrator = new Properties();

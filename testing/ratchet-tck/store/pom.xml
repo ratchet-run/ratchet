@@ -90,6 +90,11 @@
             <artifactId>mockito-core</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-oracle-free</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -98,6 +103,7 @@
               Publishes the clocked in-memory store in the tests classifier so its globally enabled
               CDI alternative is available to test consumers without shipping in the main TCK jar.
               The sql package holds tests the bundled SQL stores share that are not contracts.
+              It also holds the Oracle test container that every Oracle suite starts.
             -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
