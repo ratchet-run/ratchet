@@ -1595,6 +1595,13 @@
           <artifactId>mysql-connector-j</artifactId>
           <scope>test</scope>
         </dependency>
+        <!-- The GlassFish and Payara pool with -Dratchet.mysql.test.driver=mariadb. -->
+        <dependency>
+          <groupId>org.mariadb.jdbc</groupId>
+          <artifactId>mariadb-java-client</artifactId>
+          <version>3.5.11</version>
+          <scope>test</scope>
+        </dependency>
         <dependency>
           <groupId>org.testcontainers</groupId>
           <artifactId>testcontainers-mysql</artifactId>
