@@ -16,6 +16,8 @@
 package run.ratchet.store.mongodb;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -83,6 +85,21 @@ class MongoActiveBusinessKeyContractTest extends AbstractActiveBusinessKeyContra
   @AfterAll
   static void closeFixture() {
     fixture.close();
+  }
+
+  @Test
+  void runningCancelLeavesRecurringReservationUnheld() {
+    String key = cancelRunningJobSharingRecurringId();
+    var row =
+        fixture
+            .database()
+            .getCollection("scheduler_business_key_reservation")
+            .find(new Document("_id", key).append("owner_table", "RECURRING"))
+            .first();
+    assertNotNull(row);
+    assertNull(row.get("held_until"));
+    assertNull(row.get("held_by_node"));
+    assertNull(row.get("held_claim_seq"));
   }
 
   @Override

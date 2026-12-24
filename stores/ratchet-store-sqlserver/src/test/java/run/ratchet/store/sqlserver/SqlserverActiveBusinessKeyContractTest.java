@@ -17,6 +17,7 @@ package run.ratchet.store.sqlserver;
 
 import java.sql.SQLException;
 import java.util.UUID;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
@@ -25,6 +26,11 @@ import run.ratchet.tck.store.AbstractActiveBusinessKeyContract;
 class SqlserverActiveBusinessKeyContractTest extends AbstractActiveBusinessKeyContract {
 
   private final SqlserverTestFixture fixture = new SqlserverTestFixture();
+
+  @Test
+  void runningCancelLeavesRecurringReservationUnheld() throws SQLException {
+    fixture.assertRecurringReservationHasNoHold(cancelRunningJobSharingRecurringId());
+  }
 
   @Override
   protected void insertReservationWithoutOwner(

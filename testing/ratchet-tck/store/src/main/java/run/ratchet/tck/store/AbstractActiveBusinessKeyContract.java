@@ -952,7 +952,6 @@ public abstract class AbstractActiveBusinessKeyContract implements JobStoreContr
     CANCEL_BY_TAG,
     CANCEL_RUNNING,
     COMPLETE,
-    ARCHIVE,
     RELEASE,
     NODE_SWEEP,
     EXPIRY_SWEEP
@@ -972,20 +971,13 @@ public abstract class AbstractActiveBusinessKeyContract implements JobStoreContr
     job.setBusinessKey(uniqueBusinessKey());
     UUID id = UUID.randomUUID();
     job.setId(id);
-    if (operation != QueueOperation.ARCHIVE) {
-      createRecurringHolder(key, id, List.of());
-    }
+    createRecurringHolder(key, id, List.of());
     assertEquals(id, store().create(job).getId());
     switch (operation) {
       case DELETE -> store().delete(id);
       case BULK_DELETE -> assertEquals(1, store().deleteJobsByIds(List.of(id)));
       case CANCEL -> assertTrue(store().cancelJob(id));
       case CANCEL_BY_TAG -> assertEquals(1, store().cancelJobsByTag(tag));
-      case ARCHIVE -> {
-        assertTrue(store().cancelJob(id));
-        createRecurringHolder(key, id, List.of());
-        assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(List.of(id), "test", "tck"));
-      }
       case CANCEL_RUNNING -> {
         claimQueueJob(id);
         assertTrue(store().cancelRunningJob(id, null));
@@ -1009,7 +1001,40 @@ public abstract class AbstractActiveBusinessKeyContract implements JobStoreContr
       }
     }
     assertTrue(store().findBusinessKeyHolder(job.getBusinessKey()).isEmpty(), operation.name());
+    assertKeyReusable(job.getBusinessKey());
     assertRecurringReservation(key, id);
+  }
+
+  @Test
+  void archivePreservesRecurringReservationWithSameId() {
+    var archives = archiveStore();
+    String queueKey = uniqueBusinessKey();
+    UUID id = store().create(jobWithBusinessKey(queueKey)).getId();
+    assertTrue(store().cancelJob(id));
+    String recurringKey = uniqueBusinessKey();
+    createRecurringHolder(recurringKey, id, List.of());
+    assertEquals(1, archives.archiveAndDeleteJobsBatch(List.of(id), "test", "tck"));
+    assertTrue(store().findBusinessKeyHolder(queueKey).isEmpty());
+    assertKeyReusable(queueKey);
+    assertRecurringReservation(recurringKey, id);
+  }
+
+  private void assertKeyReusable(String key) {
+    var replacement = store().create(jobWithBusinessKey(key));
+    assertEquals(
+        new BusinessKeyHolder(replacement.getId(), JobType.SINGLE, JobStatus.PENDING),
+        store().findBusinessKeyHolder(key).orElseThrow());
+    store().delete(replacement.getId());
+  }
+
+  protected final String cancelRunningJobSharingRecurringId() {
+    // Only the recurring schedule has a reservation for this ID.
+    UUID id = store().create(newPendingJob()).getId();
+    String key = uniqueBusinessKey();
+    createRecurringHolder(key, id, List.of());
+    claimQueueJob(id);
+    assertTrue(store().cancelRunningJob(id, Instant.now().plusSeconds(60)));
+    return key;
   }
 
   private JobEntity claimQueueJob(UUID id) {
@@ -1049,6 +1074,7 @@ public abstract class AbstractActiveBusinessKeyContract implements JobStoreContr
         assertTrue(recurring.cancelRecurringAndArchive(id, ArchiveReason.CANCELED));
       }
       assertTrue(store().findBusinessKeyHolder(recurringKey).isEmpty());
+      assertKeyReusable(recurringKey);
       assertEquals(
           new BusinessKeyHolder(id, JobType.SINGLE, JobStatus.PENDING),
           store().findBusinessKeyHolder(key).orElseThrow());
