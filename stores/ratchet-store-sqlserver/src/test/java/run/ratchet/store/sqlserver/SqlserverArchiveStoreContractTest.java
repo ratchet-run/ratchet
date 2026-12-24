@@ -15,6 +15,9 @@
  */
 package run.ratchet.store.sqlserver;
 
+import static run.ratchet.tck.store.JpaContainerFixture.archiveColumn;
+import static run.ratchet.tck.store.JpaContainerFixture.archiveSqlNames;
+
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -56,14 +59,15 @@ class SqlserverArchiveStoreContractTest extends AbstractArchiveStoreContract {
   protected void allowUnknownName(ArchiveField field, boolean allowed) {
     try (var connection = fixture.openConnection();
         var statement = connection.createStatement()) {
-      statement.execute("ALTER TABLE scheduler_job DROP CONSTRAINT IF EXISTS chk_" + field.column);
+      statement.execute(
+          "ALTER TABLE scheduler_job DROP CONSTRAINT IF EXISTS chk_" + archiveColumn(field));
       if (!allowed) {
         statement.execute(
             """
             ALTER TABLE scheduler_job ADD CONSTRAINT chk_%1$s
             CHECK (%1$s IN (%2$s))
             """
-                .formatted(field.column, field.sqlNames));
+                .formatted(archiveColumn(field), archiveSqlNames(field)));
       }
     } catch (SQLException e) {
       throw new IllegalStateException(e);
@@ -75,7 +79,7 @@ class SqlserverArchiveStoreContractTest extends AbstractArchiveStoreContract {
     try (var connection = fixture.openConnection();
         var update =
             connection.prepareStatement(
-                "UPDATE scheduler_job SET " + field.column + " = ? WHERE job_id = ?")) {
+                "UPDATE scheduler_job SET " + archiveColumn(field) + " = ? WHERE job_id = ?")) {
       update.setString(1, name);
       update.setBytes(2, UuidByteArrayConverter.toBytes(id));
       if (update.executeUpdate() != 1) throw new AssertionError("No row for " + id);

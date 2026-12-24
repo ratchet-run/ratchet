@@ -23,11 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
@@ -57,25 +57,12 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
   }
 
   protected enum ArchiveField {
-    BACKOFF_POLICY("backoff_policy", BackoffPolicy.values()),
-    JOB_TYPE("job_type", JobExecutionType.values()),
-    STATUS(
-        "terminal_status",
-        Arrays.stream(JobStatus.values()).filter(JobStatus::isTerminal).toArray(JobStatus[]::new));
-
-    public final String column;
-    public final String sqlNames;
-
-    ArchiveField(String column, Enum<?>[] values) {
-      this.column = column;
-      sqlNames =
-          Arrays.stream(values)
-              .map(value -> "'" + value.name() + "'")
-              .collect(Collectors.joining(","));
-    }
+    BACKOFF_POLICY,
+    JOB_TYPE,
+    STATUS
   }
 
-  /** Widens or restores the column constraint for a rolling upgrade test. */
+  /** Allows or rejects unknown names during a rolling upgrade test. */
   protected void allowUnknownName(ArchiveField field, boolean allowed) {}
 
   protected void overwriteName(UUID jobId, ArchiveField field, String name) {
@@ -93,30 +80,37 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
   }
 
   private void assertArchiveSkipsUnknown(ArchiveField field) throws InterruptedException {
+    try {
+      allowUnknownName(field, true);
+      assertArchiveSkipsUnknown(
+          (id, name) -> overwriteName(id, field, name),
+          field == ArchiveField.JOB_TYPE ? "SINGLE" : "SUCCEEDED");
+    } finally {
+      restoreConstraint(field);
+    }
+  }
+
+  protected final void assertArchiveSkipsUnknown(
+      BiConsumer<UUID, String> overwrite, String knownName) throws InterruptedException {
     var held = completeJob(persist(newPendingJob())).getId();
     waitPast(Instant.now());
     var first = completeJob(persist(newPendingJob())).getId();
     waitPast(Instant.now());
     var second = completeJob(persist(newPendingJob())).getId();
     var cutoff = Instant.now().plusSeconds(60);
-    try {
-      allowUnknownName(field, true);
-      overwriteName(held, field, "FUTURE");
-      assertEquals(2, archiveStore().countJobsForArchiving(cutoff));
-      for (var expected : List.of(first, second)) {
-        var ids = archiveStore().findJobIdsForArchiving(cutoff, 1);
-        assertEquals(List.of(expected), ids);
-        assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(ids, "test", "tck"));
-        assertTrue(archiveStore().findArchivedJob(expected).isPresent());
-      }
-      assertEquals(0, archiveStore().countJobsForArchiving(cutoff));
-      assertTrue(archiveStore().findJobIdsForArchiving(cutoff, 1).isEmpty());
-      assertTrue(archiveStore().findArchivedJob(held).isEmpty());
-      overwriteName(held, field, field == ArchiveField.JOB_TYPE ? "SINGLE" : "SUCCEEDED");
-      assertEquals(List.of(held), archiveStore().findJobIdsForArchiving(cutoff, 1));
-    } finally {
-      restoreConstraint(field);
+    overwrite.accept(held, "FUTURE");
+    assertEquals(2, archiveStore().countJobsForArchiving(cutoff));
+    for (var expected : List.of(first, second)) {
+      var ids = archiveStore().findJobIdsForArchiving(cutoff, 1);
+      assertEquals(List.of(expected), ids);
+      assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(ids, "test", "tck"));
+      assertTrue(archiveStore().findArchivedJob(expected).isPresent());
     }
+    assertEquals(0, archiveStore().countJobsForArchiving(cutoff));
+    assertTrue(archiveStore().findJobIdsForArchiving(cutoff, 1).isEmpty());
+    assertTrue(archiveStore().findArchivedJob(held).isEmpty());
+    overwrite.accept(held, knownName);
+    assertEquals(List.of(held), archiveStore().findJobIdsForArchiving(cutoff, 1));
   }
 
   private void restoreConstraint(ArchiveField field) {

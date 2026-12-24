@@ -17,6 +17,8 @@ package run.ratchet.store.oracle;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.tck.store.JpaContainerFixture.archiveColumn;
+import static run.ratchet.tck.store.JpaContainerFixture.archiveSqlNames;
 
 import java.sql.SQLException;
 import java.util.List;
@@ -70,14 +72,14 @@ class OracleArchiveStoreContractTest extends AbstractArchiveStoreContract {
     try (var connection = fixture.openConnection();
         var statement = connection.createStatement()) {
       if (allowed) {
-        statement.execute("ALTER TABLE scheduler_job DROP CONSTRAINT chk_" + field.column);
+        statement.execute("ALTER TABLE scheduler_job DROP CONSTRAINT chk_" + archiveColumn(field));
       } else {
         statement.execute(
             """
             ALTER TABLE scheduler_job ADD CONSTRAINT chk_%1$s
             CHECK (%1$s IN (%2$s))
             """
-                .formatted(field.column, field.sqlNames));
+                .formatted(archiveColumn(field), archiveSqlNames(field)));
       }
       loosened = allowed;
     } catch (SQLException e) {
@@ -90,7 +92,7 @@ class OracleArchiveStoreContractTest extends AbstractArchiveStoreContract {
     try (var connection = fixture.openConnection();
         var update =
             connection.prepareStatement(
-                "UPDATE scheduler_job SET " + field.column + " = ? WHERE job_id = ?")) {
+                "UPDATE scheduler_job SET " + archiveColumn(field) + " = ? WHERE job_id = ?")) {
       update.setString(1, name);
       update.setBytes(2, UuidRawConverter.toBytes(id));
       if (update.executeUpdate() != 1) throw new AssertionError("No row for " + id);

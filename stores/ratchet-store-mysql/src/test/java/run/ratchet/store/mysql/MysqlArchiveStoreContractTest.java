@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.tck.store.JpaContainerFixture.archiveColumn;
+import static run.ratchet.tck.store.JpaContainerFixture.archiveSqlNames;
 
 import jakarta.json.Json;
 import jakarta.json.JsonObject;
@@ -86,7 +88,7 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
           };
       statement.execute(
           "ALTER TABLE scheduler_job MODIFY %s ENUM (%s%s) %s"
-              .formatted(field.column, field.sqlNames, extra, attributes));
+              .formatted(archiveColumn(field), archiveSqlNames(field), extra, attributes));
       loosened = allowed;
     } catch (SQLException e) {
       throw new IllegalStateException(e);
@@ -98,7 +100,7 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
     try (var connection = fixture.openConnection();
         var update =
             connection.prepareStatement(
-                "UPDATE scheduler_job SET " + field.column + " = ? WHERE job_id = ?")) {
+                "UPDATE scheduler_job SET " + archiveColumn(field) + " = ? WHERE job_id = ?")) {
       update.setString(1, name);
       update.setBytes(2, UuidByteArrayConverter.toBytes(id));
       if (update.executeUpdate() != 1) throw new AssertionError("No row for " + id);

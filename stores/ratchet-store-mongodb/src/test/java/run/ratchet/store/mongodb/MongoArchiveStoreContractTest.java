@@ -67,13 +67,25 @@ class MongoArchiveStoreContractTest extends AbstractArchiveStoreContract {
 
   @Override
   protected void overwriteName(UUID id, ArchiveField field, String name) {
+    String key =
+        switch (field) {
+          case BACKOFF_POLICY -> MongoFieldNames.BACKOFF_POLICY;
+          case JOB_TYPE -> MongoFieldNames.JOB_TYPE;
+          case STATUS -> MongoFieldNames.STATUS;
+        };
+    overwriteName(id, key, name);
+  }
+
+  @Test
+  void archiveSkipsUnknownPausedFromStatusBeforeLimit() throws InterruptedException {
+    assertArchiveSkipsUnknown(
+        (id, name) -> overwriteName(id, MongoFieldNames.PAUSED_FROM_STATUS, name),
+        JobStatus.PENDING.name());
+  }
+
+  private void overwriteName(UUID id, String key, String name) {
     var result =
-        fixture
-            .database()
-            .getCollection("scheduler_job")
-            .updateOne(
-                eq("_id", id),
-                set(field == ArchiveField.STATUS ? "paused_from_status" : field.column, name));
+        fixture.database().getCollection("scheduler_job").updateOne(eq("_id", id), set(key, name));
     assertEquals(1, result.getMatchedCount());
   }
 
