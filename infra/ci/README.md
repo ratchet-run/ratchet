@@ -168,6 +168,11 @@ Micronaut lanes, just as Spring consumer-tests changes trigger the Spring lanes.
 
 ## Consumer build jar check
 
+On GraalVM, `run-consumer-build.sh` turns the Graal JIT off in Maven's JVM, so
+javac runs on C2. Every known failure of this kind happened on GraalVM, and in
+the one with a jar check all 1473 jars were intact. `native-image` runs in its
+own process and keeps its own compiler.
+
 `run-consumer-build.sh` checks jars only when javac fails with
 `COMPILATION ERROR` and `invalid header field (line N)`. A fresh JVM reads
 each jar in the Maven repository and the consumer tests as javac does.
