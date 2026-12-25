@@ -53,6 +53,8 @@ class StoredDataFailureTest {
             new SQLRecoverableException(),
             new SQLException("lost", "08001"),
             new SQLException("rollback", "40001"),
+            new SQLException("ORA-00060", "61000", 60),
+            new SQLException("ORA-08177", "72000", 8177),
             new SQLException("Connection is closed"))) {
       var wrapped = new IllegalArgumentException(failure);
       assertTrue(StoredDataFailure.isTransientStoreFailure(wrapped));
@@ -61,6 +63,14 @@ class StoredDataFailureTest {
     assertFalse(
         StoredDataFailure.isTransientStoreFailure(
             new SQLException("Connection is closed", "22000")));
+    for (SQLException permanent :
+        List.of(
+            new SQLException("ORA-00054", "61000", 54),
+            new SQLException("ORA-01031", "72000", 1031),
+            new SQLException("other vendor", "23000", 60),
+            new SQLException("other vendor", "42000", 8177))) {
+      assertFalse(StoredDataFailure.isTransientStoreFailure(permanent));
+    }
     assertEquals(StoredDataFailure.OTHER, StoredDataFailure.classify(new SQLException("other")));
   }
 
