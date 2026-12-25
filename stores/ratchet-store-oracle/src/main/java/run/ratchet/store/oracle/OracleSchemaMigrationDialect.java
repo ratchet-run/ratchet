@@ -53,7 +53,9 @@ public class OracleSchemaMigrationDialect implements SchemaMigrationDialect {
   public String migrationExecutionSql(Connection connection, SchemaMigrator.MigrationScript script)
       throws SQLException {
     if (!script.resourceName().endsWith("/V022__scheduler_key_character_widths.sql")) {
-      return readCurrentSchema(script.sql());
+      boolean bundled =
+          script.resourceName().startsWith(SchemaMigrator.defaultMigrationPrefix(this) + "/");
+      return bundled ? readCurrentSchema(script.sql()) : script.sql();
     }
     // The consolidated schema already has the CLOB of V029. Oracle cannot change it back to
     // VARCHAR2.
@@ -72,7 +74,8 @@ public class OracleSchemaMigrationDialect implements SchemaMigrationDialect {
 
   /**
    * Makes the checks of released scripts read the current schema. The {@code user_} views list the
-   * objects of the connected user, but the DDL of a script changes the current schema.
+   * objects of the connected user, but the DDL of a script changes the current schema. Scripts from
+   * a custom folder run as written, because this does not parse SQL.
    */
   private static String readCurrentSchema(String sql) {
     return USER_VIEW
