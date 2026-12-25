@@ -62,7 +62,8 @@ final class MongoStoreContext extends AbstractStoreContext {
   static final List<String> EXECUTABLE_JOB_TYPES =
       List.of("SINGLE", "BATCH_CHILD", "CHAIN_STEP", "WORKFLOW_BRANCH");
   static final List<String> ACTIVE_STATUSES = List.of("PENDING", "RUNNING", "PAUSED", "WAITING");
-  static final List<String> TERMINAL_STATUSES = List.of("SUCCEEDED", "FAILED", "CANCELED");
+  static final List<String> TERMINAL_STATUSES =
+      Arrays.stream(JobStatus.values()).filter(JobStatus::isTerminal).map(Enum::name).toList();
   private static final List<String> JOB_STATUSES =
       Arrays.stream(JobStatus.values()).map(Enum::name).toList();
 

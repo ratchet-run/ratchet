@@ -128,7 +128,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
           """
           SELECT c.job_id
           FROM scheduler_job c
-          WHERE c.terminal_status IS NOT NULL
+          WHERE %s
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch b WHERE b.batch_id = c.depends_on
@@ -140,7 +140,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
           ORDER BY c.terminated_at ASC
           LIMIT ?
           """
-              .formatted(bound.operator());
+              .formatted(SqlTerminalJobRows.ARCHIVE_CANDIDATE, bound.operator());
       List<?> rows =
           NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(bound.floor()))
@@ -160,7 +160,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
       String sql =
           """
           SELECT COUNT(*) FROM scheduler_job c
-          WHERE c.terminal_status IS NOT NULL
+          WHERE %s
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
               WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
             AND c.terminated_at %s ?
@@ -171,7 +171,7 @@ final class MysqlArchiveOperations implements ArchiveStore {
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id)))
           """
-              .formatted(bound.operator());
+              .formatted(SqlTerminalJobRows.ARCHIVE_CANDIDATE, bound.operator());
       Object result =
           NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(bound.floor()))
