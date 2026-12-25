@@ -159,18 +159,18 @@ public final class SqlFailedJobReset {
     try {
       String placeholders = "?,".repeat(ids.size() - 1) + "?";
 
-      // Lock the failed children before the reset clears their last attempt times.
+      // Lock every selected child, whatever its status: a running child left unlocked could fail
+      // again before the clear, which would requeue it with its failure still on the batch.
       String sql =
           codec.lockSqlWhere(
               "scheduler_job",
-              "job_type = 'BATCH_CHILD' AND terminal_status = 'FAILED' AND job_id IN ("
-                  + placeholders
-                  + ")",
-              "depends_on, execution_duration_ms");
+              "job_type = 'BATCH_CHILD' AND job_id IN (" + placeholders + ")",
+              "depends_on, execution_duration_ms, terminal_status");
       @SuppressWarnings("unchecked")
       List<Object[]> children = bindIds(sql, ids).getResultList();
       var failures = new TreeMap<UUID, Failures>();
       for (Object[] child : children) {
+        if (!"FAILED".equals(child[2])) continue; // The cleared count rejects the selection.
         UUID batchId = RowValues.uuidOrNull(child[0]);
         if (batchId == null)
           throw new RatchetTransientStoreException("Missing batch during bulk retry");
