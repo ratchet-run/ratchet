@@ -17,12 +17,14 @@ package run.ratchet.tck.store.sql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static run.ratchet.tck.store.sql.SqlRaceFailures.isConnectionFailure;
 import static run.ratchet.tck.store.sql.SqlRaceFailures.isLockFailure;
 import static run.ratchet.tck.store.sql.SqlRaceFailures.rootMessage;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -33,7 +35,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.RatchetTransientStoreException;
+import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
@@ -169,6 +174,119 @@ public abstract class AbstractSqlClaimReleaseRaceTest {
       executor.shutdownNow();
       assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
     }
+  }
+
+  @Test
+  void bulkResetLocksASelectedChildThatIsRunningAgain() throws Exception {
+    var store = fixture().store();
+    var parent = store.create(fixture().newBatchParentJob());
+    fixture().persistBatch(parent.getId(), 1);
+    var child = claimNewJob(parent);
+    failChild(child, 17L);
+
+    var resetThread = Thread.currentThread();
+    var selected = new CountDownLatch(1);
+    var running = new CountDownLatch(1);
+    var lockRead = new CountDownLatch(1);
+    var failing = new CountDownLatch(1);
+    var committed = new CountDownLatch(1);
+    var committedBeforeClear = new AtomicBoolean();
+    var lockedRows = new AtomicInteger(-1);
+    var executor = Executors.newSingleThreadExecutor();
+    try {
+      var worker =
+          executor.submit(
+              () -> {
+                assertTrue(selected.await(10, TimeUnit.SECONDS));
+                assertTrue(store.resetFailedToPending(child.getId()));
+                assertTrue(store.tryPickUpJob(child.getId(), "node-2"));
+                var claimed = store.findById(child.getId()).orElseThrow();
+                assertEquals(JobStatus.RUNNING, claimed.getStatus());
+                running.countDown();
+                assertTrue(lockRead.await(10, TimeUnit.SECONDS));
+                failChild(claimed, 83L);
+                committed.countDown();
+                return null;
+              });
+      fixture()
+          .observeNativeQueries(
+              (sql, event) -> {
+                if (Thread.currentThread() != resetThread) {
+                  if (lockRead.getCount() == 0
+                      && event.completed()
+                      && sql.contains("scheduler_job_queue")) {
+                    failing.countDown();
+                  }
+                  return;
+                }
+                if (!event.completed() || !event.operation().equals("getResultList")) return;
+                try {
+                  if (sql.contains("BATCH_PARENT")) {
+                    assertEquals(1, ((List<?>) event.result()).size());
+                    selected.countDown();
+                    assertTrue(running.await(10, TimeUnit.SECONDS));
+                  } else if (sql.contains("scheduler_job") && sql.contains("BATCH_CHILD")) {
+                    lockedRows.set(((List<?>) event.result()).size());
+                    lockRead.countDown();
+                    assertTrue(failing.await(10, TimeUnit.SECONDS));
+                    // Give the failure time to commit if the child is unlocked.
+                    committedBeforeClear.set(committed.await(1, TimeUnit.SECONDS));
+                  }
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new AssertionError(e);
+                }
+              });
+      try {
+        // Own the transaction so the fixture cannot retry with a fresh selection.
+        var failure =
+            assertThrows(
+                RatchetTransientStoreException.class,
+                () ->
+                    fixture()
+                        .runInTransaction(
+                            () -> store.resetFailedToPending(JobFilter.builder().build(), 1)));
+        assertTrue(failure.getMessage().contains("selected 1 jobs but reset 0"));
+      } finally {
+        worker.get(15, TimeUnit.SECONDS);
+      }
+      assertEquals(1, lockedRows.get());
+      assertFalse(committedBeforeClear.get());
+      assertEquals(JobStatus.FAILED, store.getJobStatus(child.getId()));
+      var batch = fixture().batchStore().findBatchById(parent.getId()).orElseThrow();
+      assertEquals(1, batch.getFailedItems());
+      assertEquals(83L, batch.getChildRunTimeMs());
+    } finally {
+      fixture().observeNativeQueries((sql, event) -> {});
+      executor.shutdownNow();
+      assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+    }
+  }
+
+  private void failChild(JobEntity child, long duration) {
+    var end = Instant.now();
+    var plan =
+        new JobCompletionPlan(
+            child.getId(),
+            JobStatus.RUNNING,
+            JobStatus.FAILED,
+            null,
+            null,
+            "failure",
+            child.getAttempts(),
+            end.minusMillis(duration),
+            end,
+            duration,
+            0L,
+            child.getDependsOn(),
+            null,
+            List.of(),
+            child.getClaimSeq(),
+            null,
+            List.of(),
+            null,
+            null);
+    assertTrue(fixture().store().commitCompletion(plan).committed());
   }
 
   private JobEntity claimNewJob(JobEntity parent) {
