@@ -32,6 +32,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
@@ -72,7 +73,7 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
     var release = new CountDownLatch(1);
     var competing = new CountDownLatch(1);
     var retries = new AtomicInteger();
-    boolean oracle = lock.isEmpty();
+    var appendThread = new AtomicReference<Thread>();
     boolean sqlServer = lock.contains("REPEATABLEREAD");
     var engine = new RecordingEngine();
     EncryptionHolder.install(
@@ -88,7 +89,8 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
           boolean delete = sql.contains("DELETE FROM scheduler_job WHERE job_id");
           boolean ownerLock =
               sql.contains("SELECT job_id FROM scheduler_job ") && sql.contains("ORDER BY job_id");
-          boolean appendLock = !oracle && ownerLock && sql.contains(lock);
+          boolean appending = Thread.currentThread() == appendThread.get();
+          boolean appendLock = appending && ownerLock && sql.contains(lock);
           boolean flags = sql.contains("SELECT job_id, encrypted_payload");
           if (flags) {
             assertFalse(sql.contains("FOR UPDATE") || sql.contains("UPDLOCK"));
@@ -99,8 +101,7 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
           if (appendFirst && (appendLock || insert)) {
             assertTrue(engine.encryptedPlaintexts.containsAll(List.of("live", "deleted")));
           }
-          boolean appendHeld = oracle ? insert : appendLock;
-          if (event.completed() && (appendFirst ? appendHeld : delete)) {
+          if (event.completed() && (appendFirst ? appendLock : delete)) {
             held.countDown();
             try {
               assertTrue(release.await(15, TimeUnit.SECONDS));
@@ -111,15 +112,19 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
           }
           // SQL Server can read a row with an update lock. The DELETE takes the exclusive
           // lock, which can also block the initial flag read.
-          boolean deleteWait = oracle || sqlServer ? delete : ownerLock && !appendLock;
-          boolean appendWait = oracle ? insert : appendLock || (sqlServer && flags);
+          boolean deleteWait = sqlServer ? delete : ownerLock && !appending;
+          boolean appendWait = appendLock || (sqlServer && flags);
           if (!event.completed() && (appendFirst ? deleteWait : appendWait)) {
             competing.countDown();
           }
         });
     var pool = Executors.newFixedThreadPool(2);
     try {
-      Callable<Integer> append = () -> audit.appendLogs(lines);
+      Callable<Integer> append =
+          () -> {
+            appendThread.set(Thread.currentThread());
+            return audit.appendLogs(lines);
+          };
       Callable<Integer> delete = () -> store().deleteJobsByIds(List.of(deleted));
       var first = pool.submit(appendFirst ? append : delete);
       assertTrue(held.await(10, TimeUnit.SECONDS));
@@ -129,7 +134,7 @@ public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJob
       release.countDown();
       assertEquals(appendFirst ? 2 : 1, first.get(20, TimeUnit.SECONDS));
       assertEquals(1, second.get(20, TimeUnit.SECONDS));
-      assertEquals(oracle && !appendFirst ? 1 : 0, retries.get());
+      assertEquals(0, retries.get());
       assertTrue(audit.findLogsByJobId(deleted, 1, 0).isEmpty());
       assertEquals("live", audit.findLogsByJobId(live, 1, 0).get(0).getMessage());
       assertEquals(1, audit.purgeLogsOlderThan(now.plusSeconds(10)));

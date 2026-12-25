@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -35,9 +36,66 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.entity.JobLogEntity.LogLevel;
 
 class SqlExecutionHistoryTest {
+  @Test
+  void oracleSkipsJobsDeletedBeforeTheLock() {
+    var em = appendWithDeletedJobs(SqlDialectCodec.ORACLE);
+    verify(em).createNativeQuery(contains("ORDER BY job_id FOR UPDATE"));
+  }
+
+  @Test
+  void sqlServerLocksTheJobPrimaryKeyBeforeAppend() {
+    var em = appendWithDeletedJobs(SqlDialectCodec.SQLSERVER);
+    verify(em)
+        .createNativeQuery(
+            contains("REPEATABLEREAD, ROWLOCK, FORCESEEK(pk_scheduler_job(job_id))"));
+  }
+
+  private EntityManager appendWithDeletedJobs(SqlDialectCodec codec) {
+    var ctx = mock(AbstractSqlStoreContext.class);
+    var em = mock(EntityManager.class, RETURNS_DEEP_STUBS);
+    var query = mock(Query.class, RETURNS_SELF);
+    when(ctx.em()).thenReturn(em);
+    when(em.createNativeQuery(anyString())).thenReturn(query);
+    var first = UUID.randomUUID();
+    var second = UUID.randomUUID();
+    when(query.getResultList())
+        .thenReturn(
+            List.of(
+                new Object[] {codec.uuid(first), false}, new Object[] {codec.uuid(second), false}))
+        .thenReturn(List.of());
+
+    var history = new SqlExecutionHistory(ctx, codec);
+    var lines =
+        List.of(
+            new JobLogEntity(first, Instant.now(), LogLevel.INFO, "first"),
+            new JobLogEntity(second, Instant.now(), LogLevel.INFO, "second"));
+    assertEquals(0, history.appendLogs(lines));
+    verify(em).createNativeQuery(contains("WHERE job_id IN (?,?) ORDER BY job_id"));
+    verify(query, never()).executeUpdate();
+    return em;
+  }
+
+  @Test
+  void sqlServerLocksBothPrimaryKeysBeforeDelete() {
+    var ctx = mock(AbstractSqlStoreContext.class);
+    var em = mock(EntityManager.class, RETURNS_DEEP_STUBS);
+    when(ctx.em()).thenReturn(em);
+    when(em.createNativeQuery(anyString())).thenReturn(mock(Query.class, RETURNS_SELF));
+    var deletes =
+        new SqlJobDeletes(ctx, SqlDialectCodec.SQLSERVER, mock(SqlBusinessKeyReservations.class));
+    deletes.deleteJobsByIds(List.of(UUID.randomUUID(), UUID.randomUUID()));
+
+    for (String table : List.of("scheduler_job_queue", "scheduler_job")) {
+      verify(em)
+          .createNativeQuery(
+              contains(table + " WITH (UPDLOCK, ROWLOCK, FORCESEEK(pk_" + table + "(job_id)))"));
+    }
+  }
+
   @Test
   void oracleQuotesLevelAndReadsEmptyClob() throws SQLException {
     var ctx = mock(AbstractSqlStoreContext.class);

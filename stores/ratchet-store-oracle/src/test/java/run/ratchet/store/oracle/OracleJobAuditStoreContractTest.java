@@ -46,12 +46,12 @@ class OracleJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditCont
 
   @Test
   void deleteWaitsForAppend() throws Exception {
-    checkLogRace(fixture, "", true);
+    checkLogRace(fixture, "FOR UPDATE", true);
   }
 
   @Test
   void appendSkipsDeletedOwner() throws Exception {
-    checkLogRace(fixture, "", false);
+    checkLogRace(fixture, "FOR UPDATE", false);
   }
 
   @Test

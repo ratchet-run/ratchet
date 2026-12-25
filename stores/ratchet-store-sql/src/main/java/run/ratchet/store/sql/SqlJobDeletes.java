@@ -164,7 +164,7 @@ public final class SqlJobDeletes {
     String source =
         switch (codec) {
           case MYSQL -> table + " FORCE INDEX (PRIMARY)";
-          case SQLSERVER -> table + " WITH (UPDLOCK, ROWLOCK)";
+          case SQLSERVER -> table + " WITH (UPDLOCK, ROWLOCK, FORCESEEK(pk_" + table + "(job_id)))";
           case ORACLE, POSTGRESQL -> table;
         };
     return "SELECT job_id FROM "
