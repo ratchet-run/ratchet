@@ -15,11 +15,11 @@
  */
 package run.ratchet.testsuite.util;
 
-final class DataSourceResources {
+public final class DataSourceResources {
 
   private DataSourceResources() {}
 
-  static String dataSourceClassName(String dbType) {
+  public static String dataSourceClassName(String dbType) {
     return switch (dbType) {
       case "mysql" -> "com.mysql.cj.jdbc.MysqlDataSource";
       case "postgresql" -> "org.postgresql.ds.PGSimpleDataSource";
@@ -42,7 +42,7 @@ final class DataSourceResources {
     };
   }
 
-  static String xml(String value) {
+  public static String xml(String value) {
     return value
         .replace("&", "&amp;")
         .replace("\"", "&quot;")
