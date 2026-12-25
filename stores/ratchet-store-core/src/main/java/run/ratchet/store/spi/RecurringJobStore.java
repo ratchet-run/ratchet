@@ -123,6 +123,9 @@ public interface RecurringJobStore {
    * advances or is archived. SQL callers must retain the claim transaction. Custom stores must
    * implement this composite; separate enqueue/advance calls are not a fallback.
    *
+   * <p>As with {@link JobCrudStore#create}, each child's id must differ from the id of every other
+   * job and every recurring master.
+   *
    * <p>If {@link RecurringExecutionPlan#skipsWhileRunActive()} is true for a plan, look for a run
    * of the same schedule that is not terminal. Do that in the same transaction, after the ownership
    * check, with a read that sees every run committed before the claim. If there is one, insert no
