@@ -64,4 +64,13 @@ public final class SqlJobBulkInsert {
       query.executeUpdate();
     }
   }
+
+  /** Detaches the given jobs. Other entities in a shared persistence context stay managed. */
+  public static void detach(AbstractSqlStoreContext ctx, List<JobEntity> jobs) {
+    for (JobEntity job : jobs) {
+      if (ctx.em().contains(job)) {
+        ctx.em().detach(job);
+      }
+    }
+  }
 }

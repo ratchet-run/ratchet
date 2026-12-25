@@ -15,14 +15,10 @@
  */
 package run.ratchet.store.mysql;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import org.hibernate.cfg.AvailableSettings;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
-import org.junit.jupiter.api.Test;
 import run.ratchet.tck.store.AbstractJpaNativeClearContract;
 import run.ratchet.tck.store.JpaContainerFixture;
 
@@ -53,15 +49,5 @@ class MysqlNativeClearContractTest extends AbstractJpaNativeClearContract {
   @Override
   protected JpaContainerFixture fixture() {
     return fixture;
-  }
-
-  @Test
-  void bulkInsertFlushesSharedAutoStateBeforeTheFirstWrite() {
-    var store = fixture.store();
-    var job = fixture.newPendingJob();
-    job.setBusinessKey("shared-clear-bulk");
-    verifyAutoFlushBefore(
-        "insert into scheduler_business_key_reservation", () -> store.bulkInsert(List.of(job)));
-    assertTrue(store.findById(job.getId()).isPresent());
   }
 }

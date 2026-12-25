@@ -128,6 +128,29 @@ public abstract class AbstractJpaManagedEntitySaveContract {
         audit.findLatestExecution(copy.getJobId()).orElseThrow().getStatus());
   }
 
+  @Test
+  void bulkInsertKeepsTheCallersEntitiesManaged() {
+    var jobId = seedExecutionAndMakeSucceededCopy().getJobId();
+    var audit = fixture().auditStore();
+    var job = fixture().newPendingJob();
+    job.setBusinessKey("bulk-insert-shared-context");
+    fixture()
+        .runInTransaction(
+            () -> {
+              var em = fixture().currentEntityManager();
+              var managed = audit.findLatestExecution(jobId).orElseThrow();
+              managed.setNodeId("before-insert");
+              fixture().store().bulkInsert(List.of(job));
+              assertTrue(em.contains(managed));
+              assertEquals("before-insert", managed.getNodeId());
+              managed.setErrorMessage("after insert");
+            });
+    var saved = audit.findLatestExecution(jobId).orElseThrow();
+    assertEquals("before-insert", saved.getNodeId());
+    assertEquals("after insert", saved.getErrorMessage());
+    assertTrue(fixture().store().findById(job.getId()).isPresent());
+  }
+
   private JobExecutionEntity seedExecutionAndMakeSucceededCopy() {
     var jobId = fixture().store().create(fixture().newPendingJob()).getId();
     var start = JobExecutionEntity.start(jobId, 1, "node");

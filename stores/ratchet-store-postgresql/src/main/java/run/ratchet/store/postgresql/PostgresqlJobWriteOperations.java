@@ -175,7 +175,7 @@ final class PostgresqlJobWriteOperations extends SqlJobInsert {
         }
         throw e;
       } finally {
-        detachInsertedJobs(jobs);
+        SqlJobBulkInsert.detach(ctx, jobs);
       }
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("bulk insert jobs", e);
@@ -380,14 +380,6 @@ final class PostgresqlJobWriteOperations extends SqlJobInsert {
         job.setTerminalStatus(job.getStatus());
       }
       query.executeUpdate();
-    }
-  }
-
-  private void detachInsertedJobs(List<JobEntity> jobs) {
-    for (JobEntity job : jobs) {
-      if (ctx.em().contains(job)) {
-        ctx.em().detach(job);
-      }
     }
   }
 
