@@ -32,6 +32,7 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobLogEntity;
+import run.ratchet.store.entity.JobLogEntity.LogLevel;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.internal.ManagedEntities;
 import run.ratchet.store.internal.NativeQueries;
@@ -589,14 +590,17 @@ public final class SqlExecutionHistory {
     };
   }
 
+  private String logLevelColumn() {
+    return codec == SqlDialectCodec.ORACLE ? "\"level\"" : "level";
+  }
+
   private void insertLogs(List<JobLogEntity> rows) {
-    String level = codec == SqlDialectCodec.ORACLE ? "\"level\"" : "level";
     String target =
         """
         INTO scheduler_job_log (log_id,job_id,ts,%s,message,mdc,
           encrypted_message,message_key_id,encrypted_mdc,mdc_key_id) VALUES
         """
-            .formatted(level);
+            .formatted(logLevelColumn());
     boolean empty = codec == SqlDialectCodec.ORACLE && rows.get(0).getMessage().isEmpty();
     String values = empty ? "(?,?,?,?,EMPTY_CLOB(),?,?,?,?,?)" : "(?,?,?,?,?,?,?,?,?,?)";
     String sql =
@@ -635,18 +639,30 @@ public final class SqlExecutionHistory {
 
   public List<JobLogEntity> findLogsByJobId(UUID jobId, int limit, int offset) {
     if (limit == 0) return List.of();
-    return ctx
-        .em()
-        .createQuery(
-            "SELECT l FROM JobLogEntity l WHERE l.jobId = :jid ORDER BY l.ts, l.id",
-            JobLogEntity.class)
-        .setParameter("jid", jobId)
-        .setFirstResult(offset)
-        .setMaxResults(limit)
-        .getResultList()
-        .stream()
-        .map(JobLogEntity::plaintext)
-        .toList();
+    if (limit < 0 || offset < 0) throw new IllegalArgumentException("Invalid page bounds");
+    String sql =
+        """
+        SELECT log_id, job_id, ts, %s, message, mdc, encrypted_message, encrypted_mdc
+        FROM scheduler_job_log
+        WHERE job_id = ?
+        ORDER BY ts, log_id%s
+        """
+            .formatted(logLevelColumn(), codec.limitOffsetClause(limit, offset));
+    List<?> rows =
+        NativeQueries.create(ctx.em(), sql).setParameter(1, codec.uuid(jobId)).getResultList();
+    return rows.stream().map(row -> readLog((Object[]) row)).toList();
+  }
+
+  private static JobLogEntity readLog(Object[] row) {
+    return JobLogEntity.fromStorage(
+        RowValues.uuidOrNull(row[0]),
+        RowValues.uuidOrNull(row[1]),
+        RowValues.instantOrNull(row[2]),
+        LogLevel.valueOf(RowValues.stringOrNull(row[3])),
+        RowValues.stringOrNull(row[4]),
+        RowValues.stringOrNull(row[5]),
+        RowValues.booleanOrFalse(row[6]),
+        RowValues.booleanOrFalse(row[7]));
   }
 
   public int purgeLogsOlderThan(Instant cutoff) {
