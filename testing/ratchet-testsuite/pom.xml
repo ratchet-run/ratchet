@@ -27,6 +27,11 @@
 
   <dependencies>
     <dependency>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm-tree</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
       <groupId>run.ratchet</groupId>
       <artifactId>ratchet-api</artifactId>
     </dependency>
@@ -300,6 +305,8 @@
             <ratchet.test.db.type>${ratchet.test.db.type}</ratchet.test.db.type>
             <arquillian.launch>${arquillian.launch}</arquillian.launch>
             <testsuite.profile>${testsuite.profile}</testsuite.profile>
+            <testsuite.server.home>${testsuite.server.home}</testsuite.server.home>
+            <testsuite.admin.port>${testsuite.admin.port}</testsuite.admin.port>
             <testsuite.http.port>${testsuite.http.port}</testsuite.http.port>
             <openliberty.server.config.dir>${openliberty.server.config.dir}</openliberty.server.config.dir>
             <ratchet.tck.runtime.name>${testsuite.profile}/${ratchet.test.db.type}</ratchet.tck.runtime.name>
@@ -731,6 +738,8 @@
         <skipITs>false</skipITs>
         <testsuite.profile>payara-managed</testsuite.profile>
         <testsuite.http.port>${payara.http.port}</testsuite.http.port>
+        <testsuite.server.home>${payara.home}</testsuite.server.home>
+        <testsuite.admin.port>${payara.admin.port}</testsuite.admin.port>
         <arquillian.launch>payara-managed</arquillian.launch>
         <payara.home>${project.build.directory}/payara6</payara.home>
         <payara.http.port>18080</payara.http.port>
@@ -792,6 +801,13 @@
                 <configuration>
                   <target>
                     <chmod file="${payara.home}/bin/asadmin" perm="755"/>
+                    <!-- Server pools load the driver from the domain before any EAR deploys. -->
+                    <copy todir="${testsuite.server.home}/glassfish/domains/domain1/lib" flatten="true">
+                      <restrict>
+                        <path refid="maven.test.classpath"/>
+                        <name name="**/${testsuite.jdbc.driver}-*.jar"/>
+                      </restrict>
+                    </copy>
                     <!--
                       Payara 6's domain.xml writes attributes in an order
                       that the original element-specific patterns (which
@@ -912,6 +928,8 @@
         <skipITs>false</skipITs>
         <testsuite.profile>payara-ee11-managed</testsuite.profile>
         <testsuite.http.port>${payara.http.port}</testsuite.http.port>
+        <testsuite.server.home>${payara.home}</testsuite.server.home>
+        <testsuite.admin.port>${payara.admin.port}</testsuite.admin.port>
         <arquillian.launch>payara-ee11-managed</arquillian.launch>
         <payara.home>${project.build.directory}/payara7</payara.home>
         <payara.http.port>18080</payara.http.port>
@@ -1008,6 +1026,13 @@
                 <configuration>
                   <target>
                     <chmod file="${payara.home}/bin/asadmin" perm="755"/>
+                    <!-- Server pools load the driver from the domain before any EAR deploys. -->
+                    <copy todir="${testsuite.server.home}/glassfish/domains/domain1/lib" flatten="true">
+                      <restrict>
+                        <path refid="maven.test.classpath"/>
+                        <name name="**/${testsuite.jdbc.driver}-*.jar"/>
+                      </restrict>
+                    </copy>
                     <!--
                       Payara 7's domain.xml (same layout as Payara 6) writes attributes in an order
                       that the original element-specific patterns (which
@@ -1131,6 +1156,8 @@
         <skipITs>false</skipITs>
         <testsuite.profile>glassfish-managed</testsuite.profile>
         <testsuite.http.port>${glassfish.http.port}</testsuite.http.port>
+        <testsuite.server.home>${glassfish.home}</testsuite.server.home>
+        <testsuite.admin.port>${glassfish.admin.port}</testsuite.admin.port>
         <arquillian.launch>glassfish-managed</arquillian.launch>
         <!--
           omnifish's connector expects glassFishHome to be the top-level
@@ -1232,6 +1259,13 @@
                 <configuration>
                   <target>
                     <chmod file="${glassfish.home}/bin/asadmin" perm="755"/>
+                    <!-- Server pools load the driver from the domain before any EAR deploys. -->
+                    <copy todir="${testsuite.server.home}/glassfish/domains/domain1/lib" flatten="true">
+                      <restrict>
+                        <path refid="maven.test.classpath"/>
+                        <name name="**/${testsuite.jdbc.driver}-*.jar"/>
+                      </restrict>
+                    </copy>
                     <chmod file="${glassfish.home}/glassfish/lib/nadmin" perm="755"/>
                     <!--
                       Defensively stop any leftover domain from a previous
@@ -1576,6 +1610,7 @@
       <id>mysql</id>
       <properties>
         <ratchet.test.db.type>mysql</ratchet.test.db.type>
+        <testsuite.jdbc.driver>mysql-connector-j</testsuite.jdbc.driver>
       </properties>
       <dependencies>
         <dependency>
@@ -1614,6 +1649,7 @@
       <id>postgresql</id>
       <properties>
         <ratchet.test.db.type>postgresql</ratchet.test.db.type>
+        <testsuite.jdbc.driver>postgresql</testsuite.jdbc.driver>
       </properties>
       <dependencies>
         <dependency>
@@ -1651,6 +1687,7 @@
       <id>oracle</id>
       <properties>
         <ratchet.test.db.type>oracle</ratchet.test.db.type>
+        <testsuite.jdbc.driver>ojdbc11</testsuite.jdbc.driver>
       </properties>
       <dependencies>
         <dependency>
@@ -1721,6 +1758,7 @@
       <id>sqlserver</id>
       <properties>
         <ratchet.test.db.type>sqlserver</ratchet.test.db.type>
+        <testsuite.jdbc.driver>mssql-jdbc</testsuite.jdbc.driver>
       </properties>
       <dependencies>
         <dependency>

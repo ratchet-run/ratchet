@@ -307,7 +307,7 @@ jobs:
         if: steps.unit-tests.outputs.ri-coverage == 'true'
         with:
           java-version: '27'
-          distribution: 'temurin'
+          distribution: 'corretto'
       - name: Read lambdas compiled for Java 27
         if: steps.unit-tests.outputs.ri-coverage == 'true'
         run: >-
