@@ -65,23 +65,7 @@ record StartupDeployment(String name, String nodeId) {
   // On Payara, an EJB module gives the whole EAR one CDI container.
   EnterpriseArchive ear(int webModules, boolean ejbModule, Class<?>... application) {
     var strategy = DataSourceStrategyFactory.create();
-    JavaArchive support =
-        ShrinkWrap.create(JavaArchive.class, "startup-app.jar")
-            .addClasses(
-                TestRatchetOptionsProducer.class, TestRuntimeConfig.class, TestClassPolicy.class)
-            .addClasses(application)
-            .addAsResource(new StringAsset(config(true, Map.of())), "ratchet-testsuite.properties")
-            .addAsManifestResource(EmptyAsset.INSTANCE, "beans.xml");
-    JavaArchive unit =
-        ShrinkWrap.create(JavaArchive.class, "startup-pu.jar")
-            .addAsManifestResource(
-                new StringAsset(
-                    RatchetArchiveBuilder.persistenceXmlContent(DB, strategy.jtaDataSourceName())),
-                "persistence.xml");
-    EnterpriseArchive ear =
-        ShrinkWrap.create(EnterpriseArchive.class, name + ".ear")
-            .addAsLibraries(RatchetArchiveBuilder.ratchetDependencyFiles(PROFILE, DB))
-            .addAsLibraries(support, unit);
+    var ear = earLibraries(strategy.jtaDataSourceName(), Map.of(), application);
     strategy.configureEnterpriseArchive(ear, JdbcContainerExtension.getConfig());
 
     StringBuilder modules = new StringBuilder();
@@ -109,6 +93,30 @@ record StartupDeployment(String name, String nodeId) {
           """
               .formatted(context));
     }
+    return describe(ear, modules.toString());
+  }
+
+  EnterpriseArchive earLibraries(
+      String jndi, Map<String, String> properties, Class<?>... application) {
+    JavaArchive support =
+        ShrinkWrap.create(JavaArchive.class, "startup-app.jar")
+            .addClasses(
+                TestRatchetOptionsProducer.class, TestRuntimeConfig.class, TestClassPolicy.class)
+            .addClasses(application)
+            .addAsResource(
+                new StringAsset(config(true, properties)), "ratchet-testsuite.properties")
+            .addAsManifestResource(EmptyAsset.INSTANCE, "beans.xml");
+    JavaArchive unit =
+        ShrinkWrap.create(JavaArchive.class, "startup-pu.jar")
+            .addAsManifestResource(
+                new StringAsset(RatchetArchiveBuilder.persistenceXmlContent(DB, jndi)),
+                "persistence.xml");
+    return ShrinkWrap.create(EnterpriseArchive.class, name + ".ear")
+        .addAsLibraries(RatchetArchiveBuilder.ratchetDependencyFiles(PROFILE, DB))
+        .addAsLibraries(support, unit);
+  }
+
+  static EnterpriseArchive describe(EnterpriseArchive ear, String modules) {
     String descriptor =
         """
         <application xmlns="https://jakarta.ee/xml/ns/jakartaee" version="10">

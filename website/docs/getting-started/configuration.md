@@ -81,7 +81,8 @@ GlassFish 8 and Payara 6 and 7 remove a connection pool that the application def
 
 A pool in an EAR's `META-INF/glassfish-resources.xml` is removed before any module of the EAR stops. Ratchet then cannot hand back those claims. The jobs stay `RUNNING` until another node's orphan recovery takes them back, which counts as a crash. A poll at that moment also makes the server build the pool again, and the new pool's idle connections stay open. In an EAR, define the data source in one of these ways instead:
 
-- With `<data-source>` in `application.xml`, or with `@DataSourceDefinition`. The server keeps this data source working while Ratchet stops.
+- With `@DataSourceDefinition` on a class in the web module. The server keeps this data source working while Ratchet stops.
+- With `<data-source>` in `application.xml`, on Payara only. GlassFish 8 looks up the persistence unit's data source before it creates the ones in `application.xml`, so the EAR does not deploy.
 - As a server-level pool created with `asadmin`, as the [database setup guide](/deployment/database-setup#payara-glassfish) shows. Undeploying the application does not remove it.
 
 ## beans.xml
