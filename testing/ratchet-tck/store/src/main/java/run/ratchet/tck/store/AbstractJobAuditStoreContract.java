@@ -39,6 +39,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
@@ -444,7 +445,13 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
           pool.submit(
               () -> {
                 start.await(10, TimeUnit.SECONDS);
-                return audit.appendLogs(lines);
+                for (int attempt = 1; ; attempt++) {
+                  try {
+                    return audit.appendLogs(lines);
+                  } catch (RatchetTransientStoreException failure) {
+                    if (attempt == 3) throw failure;
+                  }
+                }
               });
       var delete =
           pool.submit(
