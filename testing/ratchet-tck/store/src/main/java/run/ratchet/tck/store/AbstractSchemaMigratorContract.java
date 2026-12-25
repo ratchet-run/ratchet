@@ -904,7 +904,6 @@ public abstract class AbstractSchemaMigratorContract {
     resetDatabase();
     var migrator = newMigrator();
     String version = appliedVersion(migrator.migrate(), "job_log_encryption");
-    String level = dialect().id().equals("oracle") ? "\"level\"" : "level";
     try (var connection = newJdbcConnection();
         var parent =
             connection.prepareStatement(
@@ -915,10 +914,10 @@ public abstract class AbstractSchemaMigratorContract {
         var log =
             connection.prepareStatement(
                 """
-         INSERT INTO scheduler_job_log (log_id, job_id, ts, %s, message)
+         INSERT INTO scheduler_job_log (log_id, job_id, ts, %1$slevel%1$s, message)
          VALUES (?, ?, CURRENT_TIMESTAMP, 'INFO', 'plain')
          """
-                    .formatted(level));
+                    .formatted(connection.getMetaData().getIdentifierQuoteString()));
         var pending =
             connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
       Object id = storedId(UUID.randomUUID());

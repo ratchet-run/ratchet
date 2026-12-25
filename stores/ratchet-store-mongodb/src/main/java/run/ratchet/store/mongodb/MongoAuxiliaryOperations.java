@@ -185,10 +185,8 @@ final class MongoAuxiliaryOperations {
             .filter(log -> !log.getJobId().equals(stored.get(log.getId())))
             .map(log -> DocumentMapper.toDocument(log.forStorage(owners.get(log.getJobId()))))
             .toList();
-    int saved = live.size() - prepared.size();
-    if (prepared.isEmpty()) return saved;
-    var pending = prepared.stream().map(doc -> doc.get(JOB_ID, UUID.class)).distinct().toList();
-    var filter = in(ID, pending);
+    if (prepared.isEmpty()) return live.size();
+    var filter = in(ID, owners.keySet());
     try (ClientSession session = ctx.startSession()) {
       return session.withTransaction(
           () -> {
@@ -205,7 +203,7 @@ final class MongoAuxiliaryOperations {
             }
             var rows = prepared.stream().filter(doc -> present.contains(doc.get(JOB_ID))).toList();
             if (!rows.isEmpty()) ctx.jobLogs().insertMany(session, rows);
-            return saved + rows.size();
+            return (int) live.stream().filter(log -> present.contains(log.getJobId())).count();
           },
           TRANSACTION_OPTIONS);
     }

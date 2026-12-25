@@ -522,6 +522,33 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
     resetDatabase();
     String version = migrateUpToArchiveTags(resources);
     insertArchivedTags(1, "billing,Café");
+
+    var result = new SchemaMigrator(administrator(), dialect()).migrate();
+
+    assertEquals(version, result.applied().get(0).version());
+    assertEquals(List.of("billing,Café"), archivedTags());
+    assertNoOldArchiveTagsColumn();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"batch child run time", "job log encryption"})
+  void addedColumnsAreFoundInTheCurrentSchema(String description) throws Exception {
+    resetDatabase();
+    newMigrator().migrate();
+    // The columns exist but the version is not recorded, as after an interrupted migration.
+    try (var connection = newJdbcConnection();
+        var pending =
+            connection.prepareStatement(
+                "DELETE FROM ratchet_schema_version WHERE description = ?")) {
+      pending.setString(1, description);
+      assertEquals(1, pending.executeUpdate());
+    }
+
+    assertEquals(1, new SchemaMigrator(administrator(), dialect()).migrate().appliedCount());
+  }
+
+  /** Connects as another user and selects the Ratchet schema. */
+  private static DataSource administrator() throws SQLException {
     var administrator = mock(DataSource.class);
     when(administrator.getConnection())
         .thenAnswer(
@@ -534,12 +561,7 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
               }
               return connection;
             });
-
-    var result = new SchemaMigrator(administrator, dialect()).migrate();
-
-    assertEquals(version, result.applied().get(0).version());
-    assertEquals(List.of("billing,Café"), archivedTags());
-    assertNoOldArchiveTagsColumn();
+    return administrator;
   }
 
   /** Adds more rows than the migration copies in one part, every third one without tags. */

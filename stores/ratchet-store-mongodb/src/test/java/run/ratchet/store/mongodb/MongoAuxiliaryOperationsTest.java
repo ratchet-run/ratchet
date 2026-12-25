@@ -114,6 +114,47 @@ class MongoAuxiliaryOperationsTest {
 
   @Test
   @SuppressWarnings("unchecked")
+  void logAppendDoesNotCountStoredLinesOfAJobDeletedMeanwhile() {
+    var ctx = mock(MongoStoreContext.class);
+    var session = mock(ClientSession.class);
+    MongoCollection<Document> jobs = mock(MongoCollection.class);
+    MongoCollection<Document> logs = mock(MongoCollection.class);
+    FindIterable<Document> owners = mock(FindIterable.class);
+    FindIterable<Document> stored = mock(FindIterable.class);
+    MongoCursor<Document> ownerRows = mock(MongoCursor.class);
+    MongoCursor<Document> storedRows = mock(MongoCursor.class);
+    var deleted = UUID.randomUUID();
+    var kept = UUID.randomUUID();
+    var replayed = new JobLogEntity(deleted, Instant.now(), JobLogEntity.LogLevel.INFO, "stored");
+    replayed.setId(UUID.randomUUID());
+    var late = new JobLogEntity(deleted, Instant.now(), JobLogEntity.LogLevel.INFO, "late");
+    var live = new JobLogEntity(kept, Instant.now(), JobLogEntity.LogLevel.INFO, "live");
+    when(ctx.startSession()).thenReturn(session);
+    when(ctx.jobs()).thenReturn(jobs);
+    when(ctx.jobLogs()).thenReturn(logs);
+    when(session.withTransaction(any(TransactionBody.class), any(TransactionOptions.class)))
+        .thenAnswer(invocation -> ((TransactionBody<?>) invocation.getArgument(0)).execute());
+    when(jobs.find(any(Bson.class))).thenReturn(owners);
+    when(jobs.find(eq(session), any(Bson.class))).thenReturn(owners);
+    when(owners.projection(any(Bson.class))).thenReturn(owners);
+    when(owners.iterator()).thenReturn(ownerRows);
+    // Both jobs exist at first. The transaction finds only the second one.
+    when(ownerRows.hasNext()).thenReturn(true, true, false, true, false);
+    when(ownerRows.next())
+        .thenReturn(new Document(ID, deleted), new Document(ID, kept), new Document(ID, kept));
+    when(logs.find(any(Bson.class))).thenReturn(stored);
+    when(stored.projection(any(Bson.class))).thenReturn(stored);
+    when(stored.iterator()).thenReturn(storedRows);
+    when(storedRows.hasNext()).thenReturn(true, false);
+    when(storedRows.next()).thenReturn(new Document(ID, replayed.getId()).append(JOB_ID, deleted));
+
+    assertEquals(1, new MongoAuxiliaryOperations(ctx).appendLogs(List.of(replayed, late, live)));
+
+    verify(logs).insertMany(session, List.of(DocumentMapper.toDocument(live)));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
   void cleanupDeletesOnlyEndedClaimsAndDecrementsOnlyTheirCounts() {
     for (boolean missing : List.of(false, true)) {
       var ctx = mock(MongoStoreContext.class);
