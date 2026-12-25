@@ -141,7 +141,7 @@ Circuit-breaker settings are `failure-rate`, `window-size`, `wait-ms`, `half-ope
 
 ## Invalid values
 
-Values are trimmed and parsed through the typed catalog. An invalid value emits one warning and falls back to the default instead of being silently accepted. The [configuration guide](/getting-started/configuration) describes the corresponding builder options and CDI setup.
+Values are trimmed and parsed through the typed catalog. An invalid value emits one warning and falls back to the default instead of being silently accepted. The exception is `ratchet.logs.min-level`: an unknown level prevents startup. The [configuration guide](/getting-started/configuration) describes the corresponding builder options and CDI setup.
 
 `ratchet.execution.progress-flush-interval-ms` sets the delay before Ratchet saves
 reported progress. Its environment variable is `RATCHET_EXECUTION_PROGRESS_FLUSH_INTERVAL_MS`.

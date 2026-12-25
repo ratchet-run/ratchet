@@ -38,6 +38,7 @@ import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractSqlClaimExecutionAuditContract;
+import run.ratchet.tck.store.SqlJobLogs;
 
 class PostgresqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContract {
 
@@ -289,6 +290,6 @@ class PostgresqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAudit
 
   @Override
   protected RawLog rawLog(UUID id) throws SQLException {
-    return readSqlLog(fixture.openConnection(), id);
+    return SqlJobLogs.read(fixture.openConnection(), id);
   }
 }

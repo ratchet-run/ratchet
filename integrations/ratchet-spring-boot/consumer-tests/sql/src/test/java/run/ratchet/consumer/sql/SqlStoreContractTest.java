@@ -56,6 +56,7 @@ import run.ratchet.tck.store.AbstractTagStoreContract;
 import run.ratchet.tck.store.AbstractUnicodeStringKeyStoreContract;
 import run.ratchet.tck.store.AbstractWorkflowConditionStoreContract;
 import run.ratchet.tck.store.JobStoreContractFixture;
+import run.ratchet.tck.store.SqlJobLogs;
 
 /** Existing store TCK contracts exercised through Ratchet's Spring transactional store proxy. */
 class SqlStoreContractTest {
@@ -222,7 +223,7 @@ class SqlStoreContractTest {
   class Audit extends AbstractJobAuditStoreContract implements StoreFixture {
     @Override
     protected RawLog rawLog(UUID id) throws SQLException {
-      return readSqlLog(application.getBean(DataSource.class).getConnection(), id);
+      return SqlJobLogs.read(application.getBean(DataSource.class).getConnection(), id);
     }
   }
 

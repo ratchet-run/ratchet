@@ -23,8 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.nio.ByteBuffer;
-import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -481,28 +479,6 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
   public record RawLog(String message, String mdc) {}
 
   protected abstract RawLog rawLog(UUID id) throws SQLException;
-
-  protected static RawLog readSqlLog(Connection connection, UUID id) throws SQLException {
-    try (connection;
-        var query =
-            connection.prepareStatement(
-                "SELECT message, mdc FROM scheduler_job_log WHERE log_id = ?")) {
-      if ("PostgreSQL".equals(connection.getMetaData().getDatabaseProductName())) {
-        query.setObject(1, id);
-      } else {
-        query.setBytes(
-            1,
-            ByteBuffer.allocate(16)
-                .putLong(id.getMostSignificantBits())
-                .putLong(id.getLeastSignificantBits())
-                .array());
-      }
-      try (var rows = query.executeQuery()) {
-        assertTrue(rows.next());
-        return new RawLog(rows.getString(1), rows.getString(2));
-      }
-    }
-  }
 
   private void assertEncryptedLog(JobLogEntity log) throws SQLException {
     var raw = rawLog(log.getId());

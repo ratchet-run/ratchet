@@ -181,6 +181,7 @@ class LifecycleCallbackInvokerTest {
             Arrays.asList((Object) null),
             List.of(0)));
     var invoker = mock(JobPayloadInvoker.class);
+    when(invoker.materializeArguments(any(), any())).thenAnswer(call -> call.getArgument(0));
     var logger = new JBossLoggingJobLogger(job.getId());
     var callbacks =
         new LifecycleCallbackInvoker(
@@ -198,7 +199,7 @@ class LifecycleCallbackInvokerTest {
             });
     callbacks.invokeOnFailureInJobContext(job, new RuntimeException());
     var bound = ArgumentCaptor.forClass(JobPayload.class);
-    verify(invoker).materializeArguments(bound.capture(), any());
+    verify(invoker).invoke(bound.capture());
     var actual = ((JobContext) bound.getValue().args().get(0)).logger();
     if (fails) assertSame(JobMdcContext.NoOpJobLogger.INSTANCE, actual);
     else assertSame(logger, actual);

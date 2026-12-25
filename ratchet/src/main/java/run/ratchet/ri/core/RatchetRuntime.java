@@ -220,7 +220,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
             options.recurring().batchLimit());
         if (options.events().durable()) durable.start(scheduledExecutor);
         jobExecutionCoordinator.prepareGuardedOutcomeRecovery();
-        if (logs != null) logs.start(scheduledExecutor, executorProvider.getReleaseExecutor());
+        if (logs != null) logs.start(scheduledExecutor, executorProvider::getReleaseExecutor);
         poller.init(scheduledExecutor);
         recurringScheduler.init(scheduledExecutor);
 
@@ -278,7 +278,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
           "Release retries are unavailable during Ratchet startup; failed releases are left to hold"
               + " expiry, start-up and stale-node clean-up, shutdown reset, and orphan recovery,"
               + " the hard-timeout watchdog writes outcomes on the scheduler instead, and periodic"
-              + " state flushes wait until the release executor can be built.",
+              + " state flushes and saved job logs wait until the release executor can be built.",
           e);
       return;
     }

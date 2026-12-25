@@ -218,6 +218,11 @@ class RatchetRuntimeTest {
             poller,
             mock(JobExecutionCoordinator.class),
             executors);
+    runtime.configureLogs(
+        new DefaultJobLoggerFactory(Clock.systemUTC()),
+        mock(JobAuditStore.class),
+        new BatchCompletionTransaction(),
+        mock(MetricsCollector.class));
     Logger logger = Logger.getLogger(RatchetRuntime.class.getName());
     List<LogRecord> records = new ArrayList<>();
     Handler handler =
@@ -248,7 +253,8 @@ class RatchetRuntimeTest {
       assertEquals(Level.SEVERE, records.get(0).getLevel());
       assertSame(failure, records.get(0).getThrown());
       assertTrue(records.get(0).getMessage().contains("watchdog writes outcomes on the scheduler"));
-      assertTrue(records.get(0).getMessage().contains("periodic state flushes wait"));
+      assertTrue(
+          records.get(0).getMessage().contains("periodic state flushes and saved job logs wait"));
     } finally {
       runtime.onShutdown();
       logger.removeHandler(handler);
@@ -450,7 +456,7 @@ class RatchetRuntimeTest {
         node,
         liveness,
         mock(DrainController.class),
-        RatchetOptions.defaults(),
+        RatchetOptions.builder().maintenance(m -> m.logSaveEnabled(true)).build(),
         claims,
         mock(ClusterCoordinator.class),
         List::of,

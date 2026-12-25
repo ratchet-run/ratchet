@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractSqlClaimExecutionAuditContract;
+import run.ratchet.tck.store.SqlJobLogs;
 
 class MysqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContract {
 
@@ -173,6 +174,6 @@ class MysqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContr
 
   @Override
   protected RawLog rawLog(UUID id) throws SQLException {
-    return readSqlLog(fixture.openConnection(), id);
+    return SqlJobLogs.read(fixture.openConnection(), id);
   }
 }

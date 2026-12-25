@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import org.jboss.logging.MDC;
 import run.ratchet.ri.core.internal.AttemptCompletions;
@@ -54,7 +55,6 @@ public final class JobLogBuffer {
   private final AtomicReference<Instant> nextWarning = new AtomicReference<>(Instant.MIN);
   // Only the writer removes lines. Keep the same queue prefix for each retry.
   private final AtomicInteger pending = new AtomicInteger();
-  private String transientFailure;
   private final AtomicInteger failures = new AtomicInteger();
   private Instant retryUntil;
   private final JobAuditStore store;
@@ -67,7 +67,7 @@ public final class JobLogBuffer {
   private final Semaphore chars = new Semaphore(MAX_CHARS);
   // Producers share the read lock. Only shutdown takes the write lock.
   private final ReentrantReadWriteLock admission = new ReentrantReadWriteLock();
-  private ExecutorService executor;
+  private Supplier<? extends Executor> executor;
   private ScheduledFuture<?> timer;
   private FutureTask<Void> writer;
   private volatile boolean closing;
@@ -164,7 +164,7 @@ public final class JobLogBuffer {
         + (row.getMdcJson() == null ? 0 : row.getMdcJson().length());
   }
 
-  void start(ScheduledExecutorService scheduler, ExecutorService executor) {
+  void start(ScheduledExecutorService scheduler, Supplier<? extends Executor> executor) {
     this.executor = executor;
     timer = scheduler.scheduleWithFixedDelay(this::submit, TICK_MS, TICK_MS, TimeUnit.MILLISECONDS);
   }
@@ -178,9 +178,9 @@ public final class JobLogBuffer {
       writer = task;
     }
     try {
-      executor.execute(task);
+      executor.get().execute(task);
       return task;
-    } catch (Throwable rejected) {
+    } catch (Throwable unavailable) {
       // A later tick can submit another writer.
       task.cancel(false);
       return null;
@@ -189,10 +189,6 @@ public final class JobLogBuffer {
 
   void flush() {
     for (int i = 0; i < GROUPS_PER_RUN && !expired(); i++) {
-      if (retryUntil != null && !clock.instant().isBefore(retryUntil)) {
-        finish(pending.get(), 0, transientFailure);
-        return;
-      }
       int limit = pending.get() == 0 ? GROUP : pending.get();
       var group = new ArrayList<JobLogEntity>(limit);
       for (var line : lines) {
@@ -218,8 +214,9 @@ public final class JobLogBuffer {
       saved = transactions.complete(() -> store.appendLogs(group));
     } catch (Throwable failure) {
       if (AttemptCompletions.isTransientStoreFailure(failure)) {
-        if (retryUntil == null) retryUntil = clock.instant().plusSeconds(60);
-        transientFailure = failure.getClass().getName();
+        Instant now = clock.instant();
+        if (retryUntil == null) retryUntil = now.plusSeconds(60);
+        else if (!now.isBefore(retryUntil)) finish(pending.get(), 0, failure.getClass().getName());
         return false;
       }
       if (failures.get() < 2) {
@@ -242,7 +239,6 @@ public final class JobLogBuffer {
     if (pending.addAndGet(-count) == 0) {
       failures.set(0);
       retryUntil = null;
-      transientFailure = null;
     }
     if (failure != null) lost("store", count, failure);
     else if (saved < count) lost("missing", count - saved);

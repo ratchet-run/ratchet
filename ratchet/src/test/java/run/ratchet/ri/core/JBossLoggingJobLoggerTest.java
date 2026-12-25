@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -150,7 +151,7 @@ class JBossLoggingJobLoggerTest {
               return 1;
             });
     try {
-      buffer.start(executor, executor);
+      buffer.start(executor, () -> executor);
       logger.info("lost");
       verify(metrics, timeout(3000)).jobLogsLost("store", 1);
       logger.info("recovered");
@@ -186,7 +187,7 @@ class JBossLoggingJobLoggerTest {
   void drainFiltersAndSavesLastLine() {
     var executor = Executors.newSingleThreadScheduledExecutor();
     try {
-      buffer.start(executor, executor);
+      buffer.start(executor, () -> executor);
       buffer.beginDrain(System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
       logger.debug("filtered");
       logger.info("during drain");
@@ -203,7 +204,7 @@ class JBossLoggingJobLoggerTest {
   void deadlineStopsTimerAndQueuedWriterBeforeFinalCleanup() {
     var timer = mock(ScheduledExecutorService.class);
     var executor = mock(ExecutorService.class);
-    buffer.start(timer, executor);
+    buffer.start(timer, () -> executor);
     var tick = ArgumentCaptor.forClass(Runnable.class);
     verify(timer).scheduleWithFixedDelay(tick.capture(), anyLong(), anyLong(), any());
     logger.info("pending");
@@ -282,7 +283,7 @@ class JBossLoggingJobLoggerTest {
             });
     var executor = Executors.newSingleThreadScheduledExecutor();
     try {
-      buffer.start(executor, executor);
+      buffer.start(executor, () -> executor);
       logger.info("pending");
       assertTrue(entered.await(3, TimeUnit.SECONDS));
       long start = System.nanoTime();
@@ -343,8 +344,44 @@ class JBossLoggingJobLoggerTest {
     verifyNoInteractions(metrics);
     clock.advanceTo(Instant.EPOCH.plusSeconds(60));
     buffer.flush();
-    verify(store, times(2)).appendLogs(anyList());
+    verify(store, times(3)).appendLogs(anyList());
     verify(metrics).jobLogsLost("store", 1);
+  }
+
+  @Test
+  void storeThatRecoversAsTheRetryWindowEndsKeepsTheGroup() {
+    when(store.appendLogs(anyList()))
+        .thenThrow(new RatchetTransientStoreException("busy"))
+        .thenReturn(2);
+    logger.info("first");
+    logger.info("second");
+    buffer.flush();
+    clock.advanceTo(Instant.EPOCH.plusSeconds(61));
+    buffer.flush();
+    verify(store, times(2)).appendLogs(argThat(rows -> rows.size() == 2));
+    verifyNoInteractions(metrics);
+  }
+
+  @Test
+  void savesLinesOnceTheExecutorBecomesAvailable() {
+    when(store.appendLogs(anyList())).thenReturn(1);
+    var timer = mock(ScheduledExecutorService.class);
+    var available = new AtomicBoolean();
+    buffer.start(
+        timer,
+        () -> {
+          if (!available.get()) throw new IllegalStateException("unavailable");
+          return Runnable::run;
+        });
+    var tick = ArgumentCaptor.forClass(Runnable.class);
+    verify(timer).scheduleWithFixedDelay(tick.capture(), anyLong(), anyLong(), any());
+    logger.info("waiting");
+    tick.getValue().run();
+    verifyNoInteractions(store);
+    available.set(true);
+    tick.getValue().run();
+    verify(store).appendLogs(argThat(rows -> rows.get(0).getMessage().equals("waiting")));
+    verifyNoInteractions(metrics);
   }
 
   @Test
