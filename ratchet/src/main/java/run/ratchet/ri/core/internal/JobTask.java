@@ -41,6 +41,7 @@ import run.ratchet.api.RatchetOptions;
 import run.ratchet.api.SignalDecision;
 import run.ratchet.api.TransactionalUnit;
 import run.ratchet.api.event.JobStartedEvent;
+import run.ratchet.api.exception.AttemptSupersededException;
 import run.ratchet.api.exception.CircuitBreakerOpenException;
 import run.ratchet.api.exception.KeyNotFoundException;
 import run.ratchet.api.exception.PayloadDecryptionException;
@@ -146,11 +147,8 @@ public class JobTask implements Callable<Void> {
   private final LifecycleCallbackInvoker callbackInvoker;
   private @Nullable Attempt attempt;
   private @Nullable JobCheckpointWriter checkpointWriter;
-  private boolean stateFlushed;
   private volatile boolean workerInterrupted;
-  // The body threw an interruption with its flag already clear, as Thread.sleep does. call()
-  // restores it like workerInterrupted, but it does not skip the final state flush, so the failure
-  // path still saves the last committed checkpoint.
+  // The body threw with its interrupt flag cleared. Skip retry waits and restore the flag on exit.
   private volatile boolean bodyThrewInterrupt;
   private @Nullable JobProgressWriter progressWriter;
   private JobEntity job;
@@ -452,7 +450,9 @@ public class JobTask implements Callable<Void> {
                   progressWriter =
                       new JobProgressWriter(
                           jobId, attempt, store, payloadSerializer, jobStateFlusher, clock));
-      attempt.attachStateFlush(this::flushWritersQuietly);
+      if (checkpointWriter != null)
+        checkpointWriter.onShutdown(() -> flushWritersQuietly(StateFlush.SHUTDOWN));
+      attempt.attachStateFlush(() -> flushWritersQuietly(StateFlush.WATCHDOG));
     }
     JobMdcContext.bindJobContext(
         jobId,
@@ -683,7 +683,6 @@ public class JobTask implements Callable<Void> {
               if (attempt != null && (continuation == null || continuation.delay() == null)) {
                 attempt.holdTimeoutForWorker();
               }
-              flushStateQuietly();
               successes().bodyReturned(start, jobResult, continuation);
             });
       } catch (FinalizationClosed stopped) {
@@ -775,27 +774,83 @@ public class JobTask implements Callable<Void> {
     return primary;
   }
 
-  private void flushStateQuietly() {
-    if (stateFlushed
-        || attempt == null
-        || attempt.isSuperseded()
-        || workerInterrupted
-        || Thread.currentThread().isInterrupted()) return;
-    stateFlushed = true;
-    flushWritersQuietly();
+  private enum StateFlush {
+    WORKER,
+    WATCHDOG,
+    SHUTDOWN,
+    AFTER_COMMIT
   }
 
-  private void flushWritersQuietly() {
-    try {
-      if (checkpointWriter != null) checkpointWriter.flush();
-    } catch (Throwable failure) {
-      log.warnf(failure, "Final checkpoint flush failed for job %s", getJobId());
+  void flushStateQuietly() {
+    flushWritersQuietly(StateFlush.WORKER);
+  }
+
+  private boolean ownsState(StateFlush source) {
+    if (attempt.isUserCancelRequested()) return false;
+    // Shutdown can drain a revoked claim while the watchdog task is queued.
+    return !attempt.isSuperseded()
+        || ((source == StateFlush.WATCHDOG || source == StateFlush.SHUTDOWN)
+            && attempt.outcome().isWatchdogTimeoutOwner());
+  }
+
+  private void flushWritersQuietly(StateFlush source) {
+    if (attempt == null || !ownsState(source)) return;
+    // Each writer checks for pending state under its I/O lock.
+    if (source != StateFlush.SHUTDOWN) {
+      boolean first = attempt.beginFinalStateFlush();
+      if (!first && source != StateFlush.WATCHDOG) return;
     }
-    try {
-      if (progressWriter != null) progressWriter.flush();
-    } catch (Throwable failure) {
-      log.warnf(failure, "Final progress flush failed for job %s", getJobId());
+    if (checkpointWriter != null && !flushWriter("checkpoint", checkpointWriter, source)) return;
+    if (source != StateFlush.SHUTDOWN && progressWriter != null && ownsState(source))
+      flushWriter("progress", progressWriter, source);
+  }
+
+  // A rejected claim also fences the other writer.
+  private boolean flushWriter(String kind, FlushableState writer, StateFlush source) {
+    for (int tries = 1; ; tries++) {
+      // Some drivers close the connection on an interrupted thread.
+      boolean interrupted = Thread.interrupted();
+      try {
+        writer.flushFinal();
+        return true;
+      } catch (AttemptSupersededException rejected) {
+        return false;
+      } catch (Throwable failure) {
+        if (source == StateFlush.WORKER
+            && !interrupted
+            && tries < TRANSIENT_STORE_TRIES
+            && AttemptCompletions.isTransientStoreFailure(failure)
+            && waitForStateRetry(100L * tries)) continue;
+        if (!ownsState(source)) return false;
+        if (attempt.firstStateLoss(kind)) {
+          log.warnf(failure, "Final %s flush failed for job %s", kind, getJobId());
+          observabilityFacade.recordFinalStateWriteLost(kind);
+        }
+        return true;
+      } finally {
+        if (interrupted) Thread.currentThread().interrupt();
+      }
     }
+  }
+
+  private boolean waitForStateRetry(long delayMs) {
+    if (!canRetryState()) return false;
+    try {
+      retrySleeper.sleep(delayMs);
+      return canRetryState();
+    } catch (InterruptedException interrupted) {
+      workerInterrupted = true;
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  private boolean canRetryState() {
+    return !workerInterrupted
+        && !bodyThrewInterrupt
+        && !Thread.currentThread().isInterrupted()
+        && ownsState(StateFlush.WORKER)
+        && attempt.finalizationOpen();
   }
 
   private AttemptOutcome workerOutcome() {
@@ -1872,7 +1927,8 @@ public class JobTask implements Callable<Void> {
 
   void publishTransactionalSuccess(Instant start, AttemptSuccess.TransactionResult outcome) {
     lifecycleFacade.runFollowups(outcome.completion());
-    runFreshFinalization(this::flushStateQuietly);
+    // SQL success removes the running claim, so the store rejects this last progress write.
+    runFreshFinalization(() -> flushWritersQuietly(StateFlush.AFTER_COMMIT));
     long executionMs = Duration.between(start, outcome.end()).toMillis();
     publishSuccess(
         start,
