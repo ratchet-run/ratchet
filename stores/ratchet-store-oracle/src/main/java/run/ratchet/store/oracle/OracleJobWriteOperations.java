@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.oracle;
 
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 import static run.ratchet.store.util.JobWriteSupport.assignIdIfMissing;
 import static run.ratchet.store.util.JobWriteSupport.checkHotField;
 
@@ -574,7 +575,7 @@ final class OracleJobWriteOperations extends SqlJobInsert {
       SqlExecutionHistory.acceptCancellation(
           ctx, SqlDialectCodec.ORACLE, id, canceledClaimSeq, (String) hot[2]);
     }
-    reservations.deleteReservationByOwner(id);
+    reservations.deleteReservationByOwner(id, OWNER_TABLE_QUEUE);
     // Mirrors the committed value for normal callers. If the surrounding JTA transaction rolls
     // back, callers must discard or reload this entity instance.
     incoming.setVersion(expectedVersion + 1);

@@ -18,7 +18,6 @@ package run.ratchet.store.sqlserver;
 import jakarta.persistence.Query;
 import java.util.List;
 import java.util.UUID;
-import run.ratchet.api.JobStatus;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
@@ -26,7 +25,6 @@ import run.ratchet.store.sql.SqlBusinessKeyReservations;
 import run.ratchet.store.sql.SqlDialectCodec;
 import run.ratchet.store.sqlserver.converter.UuidByteArrayConverter;
 import run.ratchet.store.util.BusinessKeyReservations;
-import run.ratchet.store.util.StatusClassifier;
 
 final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations {
 
@@ -53,10 +51,6 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
   }
 
   static String ownerTableFor(JobExecutionType jobType) {
-    return BusinessKeyReservations.ownerTableFor(jobType);
-  }
-
-  static String ownerTableFor(String jobType) {
     return BusinessKeyReservations.ownerTableFor(jobType);
   }
 
@@ -125,63 +119,18 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
   }
 
   @Override
-  public int deleteReservationByOwner(UUID ownerJobId) {
+  public int deleteReservationByOwner(UUID ownerJobId, String ownerTable) {
     try {
-      return super.deleteReservationByOwner(ownerJobId);
+      return super.deleteReservationByOwner(ownerJobId, ownerTable);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete business key reservation", e);
     }
   }
 
-  void syncForJob(JobEntity job) {
-    try {
-      deleteReservationByOwner(job.getId());
-      JobStatus status = StatusClassifier.effectiveStatus(job.getStatus());
-      if (StatusClassifier.isLiveStatus(status) && job.getBusinessKey() != null) {
-        insertReservation(job.getBusinessKey(), job.getId(), ownerTableFor(job.getJobType()));
-      }
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("sync business key reservation", e);
-    }
-  }
-
-  /**
-   * Rebuilds the active reservation for one job.
-   *
-   * @implNote TX: REQUIRED - callers must invoke this inside the same store transaction that
-   *     changed the job state. The delete/read/insert sequence must commit or roll back as one
-   *     unit.
-   */
-  void syncForJob(UUID ownerJobId, JobStatus status) {
-    try {
-      deleteReservationByOwner(ownerJobId);
-      if (!StatusClassifier.isLiveStatus(status)) {
-        return;
-      }
-      // language=SQL Server
-      String selectSql = "SELECT business_key, job_type FROM scheduler_job WHERE job_id = ?";
-      @SuppressWarnings("unchecked")
-      List<Object[]> rows =
-          NativeQueries.create(ctx.em(), selectSql)
-              .setParameter(1, UuidByteArrayConverter.toBytes(ownerJobId))
-              .getResultList();
-      if (rows.isEmpty()) {
-        return;
-      }
-      Object[] row = rows.get(0);
-      String businessKey = (String) row[0];
-      if (businessKey != null) {
-        insertReservation(businessKey, ownerJobId, ownerTableFor((String) row[1]));
-      }
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("sync business key reservation", e);
-    }
-  }
-
   @Override
-  protected void deleteReservationsByOwnersChunk(List<UUID> ownerJobIds) {
+  protected void deleteReservationsByOwnersChunk(List<UUID> ownerJobIds, String ownerTable) {
     try {
-      super.deleteReservationsByOwnersChunk(ownerJobIds);
+      super.deleteReservationsByOwnersChunk(ownerJobIds, ownerTable);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("delete business key reservations", e);
     }
@@ -190,11 +139,11 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
   @Override
   protected String lockHoldsSql(String placeholders, String predicate) {
     return """
-        SELECT r.business_key, r.owner_job_id, r.held_claim_seq FROM scheduler_business_key_reservation r
-            WITH (UPDLOCK, ROWLOCK, READPAST, FORCESEEK,
-                  INDEX(pk_scheduler_business_key_reservation))
-        WHERE r.business_key IN (%s) AND %s
-        """
+    SELECT r.business_key, r.owner_job_id, r.held_claim_seq FROM scheduler_business_key_reservation r
+        WITH (UPDLOCK, ROWLOCK, READPAST, FORCESEEK,
+              INDEX(pk_scheduler_business_key_reservation))
+    WHERE r.business_key IN (%s) AND %s
+    """
         .formatted(placeholders, predicate);
   }
 
@@ -202,30 +151,31 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
   @Override
   protected String deleteOwnersSql(String placeholders) {
     return """
-        DELETE r
-        FROM scheduler_business_key_reservation r WITH (ROWLOCK, FORCESEEK, INDEX(idx_bk_owner))
-        WHERE r.owner_job_id IN (%s)
-        """
+    DELETE r
+    FROM scheduler_business_key_reservation r WITH (ROWLOCK, FORCESEEK, INDEX(idx_bk_owner))
+    WHERE r.owner_job_id IN (%s) AND r.owner_table = ?
+    """
         .formatted(placeholders);
   }
 
   @Override
   protected String deleteSingleHoldSql() {
-    return DELETE_HOLD_BY_KEY + " AND r.owner_job_id = ? AND r.held_claim_seq = ?";
+    return DELETE_HOLD_BY_KEY
+        + " AND r.owner_job_id = ? AND r.owner_table = 'QUEUE' AND r.held_claim_seq = ?";
   }
 
   @Override
-  protected String deleteHoldSql(String predicate) {
-    return deleteSingleHoldSql() + " AND " + predicate;
-  }
-
-  @Override
-  protected String expiryDeleteSql(HoldExpiry expiry) {
-    return deleteHoldSql("r." + expiry.comparison());
+  protected String deleteLockedSql(String placeholders) {
+    return """
+    DELETE r FROM scheduler_business_key_reservation r
+        WITH (FORCESEEK, INDEX(pk_scheduler_business_key_reservation))
+    WHERE r.business_key IN (%s) AND r.owner_table = 'QUEUE' AND r.held_until IS NOT NULL
+    """
+        .formatted(placeholders);
   }
 
   @Override
   protected String expiryLockPredicate(HoldExpiry expiry) {
-    return "r.held_until IS NOT NULL AND r." + expiry.comparison();
+    return "r.owner_table = 'QUEUE' AND r.held_until IS NOT NULL AND r." + expiry.comparison();
   }
 }

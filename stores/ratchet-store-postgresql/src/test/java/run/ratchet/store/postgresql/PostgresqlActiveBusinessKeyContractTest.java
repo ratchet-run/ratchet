@@ -17,6 +17,7 @@ package run.ratchet.store.postgresql;
 
 import java.sql.SQLException;
 import java.util.UUID;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractActiveBusinessKeyContract;
@@ -24,6 +25,11 @@ import run.ratchet.tck.store.AbstractActiveBusinessKeyContract;
 class PostgresqlActiveBusinessKeyContractTest extends AbstractActiveBusinessKeyContract {
 
   private final PostgresqlTestFixture fixture = new PostgresqlTestFixture();
+
+  @Test
+  void runningCancelLeavesRecurringReservationUnheld() throws SQLException {
+    fixture.assertRecurringReservationHasNoHold(cancelRunningJobSharingRecurringId());
+  }
 
   @Override
   protected void insertReservationWithoutOwner(

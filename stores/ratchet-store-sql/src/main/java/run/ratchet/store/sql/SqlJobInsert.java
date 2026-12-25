@@ -87,11 +87,8 @@ public abstract class SqlJobInsert implements SqlJobCrudOperations.Writes {
         hotInsert = NativeQueries.create(ctx.em(), hotInsertSql);
         bindHotInsert(hotInsert, job, nowTs);
       }
+      String ownerTable = BusinessKeyReservations.ownerTableFor(job.getJobType());
       if (hasBkey && !bornTerminal) {
-        String ownerTable =
-            recurring
-                ? BusinessKeyReservations.OWNER_TABLE_RECURRING
-                : BusinessKeyReservations.OWNER_TABLE_QUEUE;
         if (!reservations.tryReserve(job.getBusinessKey(), job.getId(), ownerTable)) {
           throw new BusinessKeyReservationConflictException(job.getBusinessKey());
         }
@@ -100,7 +97,7 @@ public abstract class SqlJobInsert implements SqlJobCrudOperations.Writes {
       // Partition creation has already reserved the ledger key before partition metadata.
       if (!idempotencyKeyReserved && !tryReserveIdempotencyKey(job, nowTs)) {
         if (hasBkey && !bornTerminal) {
-          reservations.deleteReservationByOwner(job.getId());
+          reservations.deleteReservationByOwner(job.getId(), ownerTable);
         }
         throw new DuplicateIdempotencyKeyException(job.getIdempotencyKey());
       }

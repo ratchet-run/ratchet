@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.sql;
 
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.util.ArrayList;
@@ -51,24 +53,24 @@ public final class SqlJobDeletes {
   }
 
   public void delete(UUID id) {
-    List<UUID> ids = List.of(id);
-    lockDeleteRows(ids);
+    List<UUID> ids = lockDeleteRows(List.of(id));
+    if (ids.isEmpty()) return;
     if (!reservations.heldOwners(ids).isEmpty()) {
       throw new IllegalStateException(
           "Job " + id + " cannot be deleted while its business key is held");
     }
-    reservations.deleteReservationByOwner(id);
+    reservations.deleteReservationByOwner(id, OWNER_TABLE_QUEUE);
     NativeQueries.create(ctx.em(), "DELETE FROM scheduler_job WHERE job_id = ?")
         .setParameter(1, codec.uuid(id))
         .executeUpdate();
   }
 
   public int deleteJobsByIds(List<UUID> ids) {
-    lockDeleteRows(ids);
+    ids = lockDeleteRows(ids);
     List<UUID> held = reservations.heldOwners(ids);
     List<UUID> deletable = ids.stream().filter(id -> !held.contains(id)).toList();
     if (deletable.isEmpty()) return 0;
-    reservations.deleteReservationsByOwners(deletable);
+    reservations.deleteReservationsByOwners(deletable, OWNER_TABLE_QUEUE);
     int deleted = 0;
     for (int start = 0; start < deletable.size(); start += CHUNK_SIZE) {
       List<UUID> chunk = deletable.subList(start, Math.min(start + CHUNK_SIZE, deletable.size()));
@@ -78,7 +80,7 @@ public final class SqlJobDeletes {
   }
 
   public int deleteTerminalJobsByIds(List<UUID> ids) {
-    reservations.deleteReservationsByOwners(ids);
+    reservations.deleteReservationsByOwners(ids, OWNER_TABLE_QUEUE);
     int deleted = 0;
     for (int start = 0; start < ids.size(); start += CHUNK_SIZE) {
       var chunk = ids.subList(start, Math.min(start + CHUNK_SIZE, ids.size()));
@@ -124,7 +126,7 @@ public final class SqlJobDeletes {
     int deleted = 0;
     for (int start = 0; start < eligible.size(); start += CHUNK_SIZE) {
       List<UUID> chunk = eligible.subList(start, Math.min(start + CHUNK_SIZE, eligible.size()));
-      reservations.deleteReservationsByOwners(chunk);
+      reservations.deleteReservationsByOwners(chunk, OWNER_TABLE_QUEUE);
       int chunkDeleted =
           bindDlqIds("DELETE FROM scheduler_job " + dlqIds(chunk.size()), cutoff, chunk)
               .executeUpdate();
@@ -146,16 +148,21 @@ public final class SqlJobDeletes {
     return query;
   }
 
-  private void lockDeleteRows(List<UUID> ids) {
+  private List<UUID> lockDeleteRows(List<UUID> ids) {
+    List<UUID> locked = new ArrayList<>();
     List<UUID> ordered =
         ids.stream().distinct().sorted(Comparator.comparing(UUID::toString)).toList();
     // Queue rows precede job rows, which precede reservation reads and writes.
     for (String table : List.of("scheduler_job_queue", "scheduler_job")) {
       for (int start = 0; start < ordered.size(); start += CHUNK_SIZE) {
         List<UUID> chunk = ordered.subList(start, Math.min(start + CHUNK_SIZE, ordered.size()));
-        bind(lockSql(table, placeholders(chunk.size())), chunk).getResultList();
+        List<?> rows = bind(lockSql(table, placeholders(chunk.size())), chunk).getResultList();
+        if (table.equals("scheduler_job")) {
+          for (Object row : rows) locked.add(RowValues.uuidOrNull(row));
+        }
       }
     }
+    return locked;
   }
 
   private String lockSql(String table, String placeholders) {

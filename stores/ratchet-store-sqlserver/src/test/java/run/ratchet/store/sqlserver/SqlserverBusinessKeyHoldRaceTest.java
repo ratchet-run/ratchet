@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.sqlserver;
 
+import java.time.Duration;
+import run.ratchet.tck.store.JdbcLockWait;
 import run.ratchet.tck.store.JpaContainerFixture;
 import run.ratchet.tck.store.sql.AbstractSqlBusinessKeyHoldRaceTest;
 
@@ -25,5 +27,23 @@ class SqlserverBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTes
   @Override
   protected JpaContainerFixture fixture() {
     return fixture;
+  }
+
+  @Override
+  protected long sessionId() {
+    return fixture.currentSessionId("SELECT CAST(@@SPID AS INT)");
+  }
+
+  @Override
+  protected boolean awaitBlockedSession(long waiter, long holder, Duration timeout) {
+    return JdbcLockWait.awaitBlockedSession(
+        fixture::openConnection,
+        """
+        SELECT COUNT(*) FROM sys.dm_exec_requests
+        WHERE session_id = ? AND blocking_session_id = ?
+        """,
+        timeout,
+        Math.toIntExact(waiter),
+        Math.toIntExact(holder));
   }
 }

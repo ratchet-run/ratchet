@@ -188,8 +188,8 @@ final class SqlserverBatchOperations implements BatchStore {
             List.of(
                 "q FROM scheduler_job_queue q"
                     + " WITH (ROWLOCK, FORCESEEK, INDEX(pk_scheduler_job_queue)) WHERE q.job_id",
-                "r FROM scheduler_business_key_reservation r"
-                    + " WITH (ROWLOCK, FORCESEEK, INDEX(idx_bk_owner)) WHERE r.owner_job_id")) {
+                "r FROM scheduler_business_key_reservation r WITH (ROWLOCK, FORCESEEK,"
+                    + " INDEX(idx_bk_owner)) WHERE r.owner_table = 'QUEUE' AND r.owner_job_id")) {
           var delete =
               NativeQueries.create(ctx.em(), "DELETE " + target + " IN (" + placeholders + ")");
           for (int i = 0; i < ids.size(); i++) {

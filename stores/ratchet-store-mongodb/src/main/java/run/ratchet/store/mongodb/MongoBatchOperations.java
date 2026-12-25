@@ -191,7 +191,10 @@ final class MongoBatchOperations implements BatchStore {
                                     set(TERMINATED_AT, now),
                                     inc(VERSION, 1)))
                             .getModifiedCount();
-                    ctx.businessKeyReservations().deleteMany(session, in(OWNER_JOB_ID, ids));
+                    ctx.businessKeyReservations()
+                        .deleteMany(
+                            session,
+                            MongoBusinessKeyReservations.queueReservations(in(OWNER_JOB_ID, ids)));
                     if (count > 0) {
                       // An int keeps failed_items an Int32, as the per-child increments store it.
                       ctx.batches()
