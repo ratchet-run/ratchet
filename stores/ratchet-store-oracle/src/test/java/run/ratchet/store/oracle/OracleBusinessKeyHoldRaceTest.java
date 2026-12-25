@@ -15,6 +15,9 @@
  */
 package run.ratchet.store.oracle;
 
+import java.sql.DriverManager;
+import java.time.Duration;
+import run.ratchet.tck.store.JdbcLockWait;
 import run.ratchet.tck.store.JpaContainerFixture;
 import run.ratchet.tck.store.sql.AbstractSqlBusinessKeyHoldRaceTest;
 
@@ -25,5 +28,23 @@ class OracleBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
   @Override
   protected JpaContainerFixture fixture() {
     return fixture;
+  }
+
+  @Override
+  protected long sessionId() {
+    return fixture.currentSessionId("SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual");
+  }
+
+  @Override
+  protected boolean awaitBlockedSession(long waiter, long holder, Duration timeout) {
+    // The ratchet user cannot read v$session. The container gives SYSTEM the same password.
+    var container = fixture.container();
+    return JdbcLockWait.awaitBlockedSession(
+        () ->
+            DriverManager.getConnection(container.getJdbcUrl(), "system", container.getPassword()),
+        "SELECT COUNT(*) FROM v$session WHERE sid = ? AND blocking_session = ?",
+        timeout,
+        waiter,
+        holder);
   }
 }

@@ -445,7 +445,7 @@ class JobTaskTransactionalTest {
   }
 
   @Test
-  void interruptedOrdinarySuccessClearsStoreCallsAndPermitReleaseAndSkipsFlush() {
+  void interruptedOrdinarySuccessClearsFlagForStoreCallsAndFlushesOnce() {
     job.setPayload(payload("ordinaryBody", "()Ljava/lang/Object;"));
     job.setResourceName("limited");
     when(permits.tryAcquire("limited", job.getId(), 7L, "node")).thenReturn(AcquireResult.ACQUIRED);
@@ -480,6 +480,12 @@ class JobTaskTransactionalTest {
         .release("limited", job.getId(), 7L);
     JobStateStore state = mock(JobStateStore.class);
     when(store.capability(JobStateStore.class)).thenReturn(Optional.of(state));
+    when(state.initState(eq(job.getId()), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L)))
+        .thenAnswer(
+            inv -> {
+              flags.add(Thread.currentThread().isInterrupted());
+              throw new RatchetTransientStoreException("store down");
+            });
     BODY.set(
         () -> {
           JobContext.current().progress(1, 2);
@@ -494,7 +500,8 @@ class JobTaskTransactionalTest {
     assertFalse(flags.contains(true));
     verify(permits).release("limited", job.getId(), 7L);
     verify(flusher).markDirty(any(JobProgressWriter.class));
-    verifyNoInteractions(state);
+    verify(state).initState(eq(job.getId()), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L));
+    verify(observer).recordFinalStateWriteLost("progress");
   }
 
   @Test
@@ -1064,14 +1071,41 @@ class JobTaskTransactionalTest {
   }
 
   @Test
-  void progressStaysEnabledAndFinalFlushFollowsCommitAndFollowups() {
+  void committedTransactionTriesProgressOnceWithoutWaiting() {
+    JobStateStore state = mock(JobStateStore.class);
+    when(store.capability(JobStateStore.class)).thenReturn(Optional.of(state));
+    when(state.initState(eq(job.getId()), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L)))
+        .thenThrow(new RatchetTransientStoreException("store down"));
+    List<Long> sleeps = new ArrayList<>();
+    task.setRetrySleeper(sleeps::add);
+    BODY.set(
+        () -> {
+          JobContext.current().progress(1, 2);
+          return 42;
+        });
+
+    task.call();
+
+    assertTrue(sleeps.isEmpty());
+    InOrder order = inOrder(lifecycle, state, observer);
+    order.verify(lifecycle).runFollowups(completion);
+    order
+        .verify(state)
+        .initState(eq(job.getId()), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L));
+    order.verify(observer).recordFinalStateWriteLost("progress");
+    order.verify(observer).recordJobSuccess(job, 0L);
+    assertEquals(ExecutionStatus.SUCCEEDED, execution.getStatus());
+  }
+
+  @Test
+  void postCommitProgressFenceRejectionIsNotALoss() {
     JobStateStore state = mock(JobStateStore.class);
     when(store.capability(JobStateStore.class)).thenReturn(Optional.of(state));
     when(state.initState(eq(job.getId()), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L)))
         .thenAnswer(
             inv -> {
               assertFalse(JobTransaction.active());
-              return StateWriteResult.UPDATED;
+              return StateWriteResult.SUPERSEDED;
             });
     BODY.set(
         () -> {
@@ -1085,6 +1119,7 @@ class JobTaskTransactionalTest {
     order
         .verify(state)
         .initState(eq(job.getId()), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L));
+    verify(observer, never()).recordFinalStateWriteLost(anyString());
     order.verify(observer).recordJobSuccess(job, 0L);
     assertEquals(ExecutionStatus.SUCCEEDED, execution.getStatus());
   }

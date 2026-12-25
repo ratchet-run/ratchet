@@ -69,6 +69,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.TOTAL_ITEMS;
 import static run.ratchet.store.mongodb.MongoFieldNames.UPDATED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.VERSION;
 import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 
 import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
@@ -395,7 +396,7 @@ final class MongoJobCrudOperations {
               throw new IllegalStateException(
                   "Job " + id + " cannot be deleted while its business key is held");
             }
-            reservations.releaseByOwner(session, id);
+            reservations.releaseByOwner(session, id, OWNER_TABLE_QUEUE);
             ctx.jobs().deleteOne(session, eq(ID, id));
             ctx.deleteJobHistory(session, List.of(id));
             return true;
@@ -509,7 +510,8 @@ final class MongoJobCrudOperations {
     }
     UUID id = reservation.get(OWNER_JOB_ID, UUID.class);
     String owner = reservation.getString(OWNER_TABLE);
-    if (reservation.containsKey(HELD_UNTIL)) {
+    if (BusinessKeyReservations.OWNER_TABLE_QUEUE.equals(owner)
+        && reservation.containsKey(HELD_UNTIL)) {
       Document job = ctx.jobs().find(eq(ID, id)).projection(new Document(JOB_TYPE, 1)).first();
       return job == null
           ? Optional.empty()
@@ -932,7 +934,7 @@ final class MongoJobCrudOperations {
             List<UUID> held = reservations.heldOwners(session, ids);
             List<UUID> deletable = ids.stream().filter(id -> !held.contains(id)).toList();
             if (deletable.isEmpty()) return 0;
-            reservations.releaseByOwners(session, deletable);
+            reservations.releaseByOwners(session, deletable, OWNER_TABLE_QUEUE);
             DeleteResult result = ctx.jobs().deleteMany(session, in(ID, deletable));
             ctx.deleteJobHistory(session, deletable);
             return (int) result.getDeletedCount();
@@ -959,7 +961,7 @@ final class MongoJobCrudOperations {
                 ids.add(id);
               }
             }
-            reservations.releaseByOwners(session, ids);
+            reservations.releaseByOwners(session, ids, OWNER_TABLE_QUEUE);
             DeleteResult result = ctx.jobs().deleteMany(session, filter);
             ctx.deleteJobHistory(session, ids);
             return (int) result.getDeletedCount();

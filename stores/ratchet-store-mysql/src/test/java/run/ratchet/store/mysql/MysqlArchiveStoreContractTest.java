@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static run.ratchet.tck.store.JpaContainerFixture.archiveColumn;
+import static run.ratchet.tck.store.JpaContainerFixture.archiveSqlNames;
 
 import jakarta.json.Json;
 import jakarta.json.JsonObject;
@@ -72,21 +74,21 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
   }
 
   @Override
-  protected void allowAnyBackoffPolicyName(boolean allowed) {
+  protected void allowUnknownName(ArchiveField field, boolean allowed) {
     if (loosened == allowed) return;
     try (var connection = fixture.openConnection();
         var statement = connection.createStatement()) {
+      String extra =
+          allowed ? (field == ArchiveField.BACKOFF_POLICY ? ",'FIBONACCI'" : ",'FUTURE'") : "";
+      String attributes =
+          switch (field) {
+            case BACKOFF_POLICY -> "NOT NULL DEFAULT 'NONE'";
+            case JOB_TYPE -> "NOT NULL";
+            case STATUS -> "NULL";
+          };
       statement.execute(
-          allowed
-              ? """
-                ALTER TABLE scheduler_job
-                MODIFY backoff_policy ENUM ('NONE','FIXED','EXPONENTIAL','FIBONACCI')
-                NOT NULL DEFAULT 'NONE'
-                """
-              : """
-                ALTER TABLE scheduler_job
-                MODIFY backoff_policy ENUM ('NONE','FIXED','EXPONENTIAL') NOT NULL DEFAULT 'NONE'
-                """);
+          "ALTER TABLE scheduler_job MODIFY %s ENUM (%s%s) %s"
+              .formatted(archiveColumn(field), archiveSqlNames(field), extra, attributes));
       loosened = allowed;
     } catch (SQLException e) {
       throw new IllegalStateException(e);
@@ -94,11 +96,11 @@ class MysqlArchiveStoreContractTest extends AbstractArchiveStoreContract {
   }
 
   @Override
-  protected void overwriteBackoffPolicy(UUID id, String name) {
+  protected void overwriteName(UUID id, ArchiveField field, String name) {
     try (var connection = fixture.openConnection();
         var update =
             connection.prepareStatement(
-                "UPDATE scheduler_job SET backoff_policy = ? WHERE job_id = ?")) {
+                "UPDATE scheduler_job SET " + archiveColumn(field) + " = ? WHERE job_id = ?")) {
       update.setString(1, name);
       update.setBytes(2, UuidByteArrayConverter.toBytes(id));
       if (update.executeUpdate() != 1) throw new AssertionError("No row for " + id);

@@ -29,5 +29,11 @@ interface FlushableState {
 
   long flushIntervalMs();
 
+  void flushFinal();
+
   boolean flushOnShutdown();
+
+  default void flushForShutdown() {
+    flushFinal();
+  }
 }

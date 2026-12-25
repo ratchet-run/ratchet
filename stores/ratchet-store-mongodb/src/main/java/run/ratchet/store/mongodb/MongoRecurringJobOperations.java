@@ -56,6 +56,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.TAGS;
 import static run.ratchet.store.mongodb.MongoFieldNames.TIMEOUT_SEC;
 import static run.ratchet.store.mongodb.MongoFieldNames.ZONE_ID;
 import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_RECURRING;
 
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.model.Filters;
@@ -323,7 +324,8 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
               tagsByMaster.put(id, doc.getList(TAGS, String.class, List.of()));
               if (plan.nextFire() == null) {
                 archive(session, doc, ArchiveReason.EXHAUSTED);
-                reservations.releaseByOwner(session, claim.definition().id());
+                reservations.releaseByOwner(
+                    session, claim.definition().id(), OWNER_TABLE_RECURRING);
                 if (ctx.recurringJobs().deleteOne(session, owned).getDeletedCount() != 1) {
                   throw new RatchetTransientStoreException("Recurring claim is stale");
                 }
@@ -461,7 +463,7 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
               return Boolean.FALSE;
             }
             archive(session, doc, reason);
-            reservations.releaseByOwner(session, id);
+            reservations.releaseByOwner(session, id, OWNER_TABLE_RECURRING);
             ctx.recurringJobs().deleteOne(session, eq(ID, id));
             return Boolean.TRUE;
           },
@@ -816,7 +818,7 @@ final class MongoRecurringJobOperations implements RecurringJobStore {
                   }
                 }
                 if (!ids.isEmpty()) {
-                  reservations.releaseByOwners(session, ids);
+                  reservations.releaseByOwners(session, ids, OWNER_TABLE_RECURRING);
                   ctx.recurringJobs().deleteMany(session, in(ID, ids));
                 }
                 return docs.size();

@@ -38,7 +38,7 @@ public final class SqlTerminalTransitions {
   public interface NativeTransitions extends SqlJobLifecycleOperations.Terminal {
     void deleteHotRowAndReservationAfterSuccess(UUID id);
 
-    void deleteReservationByOwner(UUID id);
+    void deleteQueueReservation(UUID id);
 
     void holdReservation(UUID id, Instant heldUntil, String owner, long claimSeq);
 
@@ -460,7 +460,7 @@ public final class SqlTerminalTransitions {
       throw new IllegalStateException(
           "terminal failure updated cold row but did not remove hot row for job " + id);
     }
-    nativeTransitions.deleteReservationByOwner(id);
+    nativeTransitions.deleteQueueReservation(id);
     return true;
   }
 
@@ -544,7 +544,7 @@ public final class SqlTerminalTransitions {
       nativeTransitions.incrementFailedBatch(RowValues.uuidOrNull(batchRows.get(0)));
     }
     if (keyHeldUntil == null) {
-      nativeTransitions.deleteReservationByOwner(id);
+      nativeTransitions.deleteQueueReservation(id);
     } else {
       nativeTransitions.holdReservation(
           id, keyHeldUntil, (String) claim[0], ((Number) claim[1]).longValue());

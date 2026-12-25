@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.UUID;
 import run.ratchet.api.JobProgress;
 import run.ratchet.api.Nullable;
+import run.ratchet.api.exception.AttemptSupersededException;
 import run.ratchet.api.internal.JobProgressSink;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.spi.JobStateStore;
@@ -42,7 +43,7 @@ public final class JobProgressWriter implements JobProgressSink, FlushableState 
   private volatile @Nullable JobProgress latest;
   private boolean dirty;
   private boolean closed;
-  private @Nullable Integer knownVersion;
+  private final FencedStateWrite stateWrite;
 
   public JobProgressWriter(
       UUID jobId,
@@ -53,6 +54,7 @@ public final class JobProgressWriter implements JobProgressSink, FlushableState 
       Clock clock) {
     this.jobId = jobId;
     this.attempt = attempt;
+    this.stateWrite = new FencedStateWrite(attempt, NAMESPACE);
     this.store = store;
     this.serializer = serializer;
     this.flusher = flusher;
@@ -94,13 +96,24 @@ public final class JobProgressWriter implements JobProgressSink, FlushableState 
 
   @Override
   public void flush() {
+    flush(false);
+  }
+
+  @Override
+  public void flushFinal() {
+    flush(true);
+  }
+
+  private void flush(boolean finalSave) {
     synchronized (ioLock) {
+      if (!finalSave && attempt.finalStateFlushStarted()) return;
       JobProgress value;
       synchronized (this) {
         if (!dirty) return;
         value = latest;
         dirty = false;
       }
+      StateWriteResult result;
       try {
         String json =
             serializer.serialize(
@@ -112,41 +125,23 @@ public final class JobProgressWriter implements JobProgressSink, FlushableState 
                     "reportedAt",
                     value.reportedAt().toString()),
                 ExtensionValidation.MAX_STATE_BYTES);
-        if (fencedWrite(json) == StateWriteResult.SUPERSEDED) {
-          synchronized (this) {
-            attempt.markSuperseded();
-            dirty = false;
-            latest = null;
-            close();
-          }
-        }
+        result = stateWrite.write(store, json);
       } catch (RuntimeException | Error failure) {
         synchronized (this) {
           dirty = true;
         }
         throw failure;
       }
-    }
-  }
-
-  private StateWriteResult fencedWrite(String json) {
-    for (int i = 0; i < 5; i++) {
-      if (knownVersion == null) {
-        var state = store.getState(jobId, NAMESPACE);
-        if (state.isPresent()) knownVersion = state.get().version();
+      if (result == StateWriteResult.SUPERSEDED) {
+        synchronized (this) {
+          attempt.markSuperseded();
+          dirty = false;
+          latest = null;
+          close();
+        }
+        if (finalSave) throw new AttemptSupersededException("Attempt superseded for job " + jobId);
       }
-      StateWriteResult result;
-      if (knownVersion == null) {
-        result = store.initState(jobId, NAMESPACE, json, attempt.claimSeq());
-        if (result == StateWriteResult.UPDATED) knownVersion = 0;
-      } else {
-        result = store.updateState(jobId, NAMESPACE, json, knownVersion, attempt.claimSeq());
-        if (result == StateWriteResult.UPDATED) knownVersion++;
-      }
-      if (result != StateWriteResult.VERSION_CONFLICT) return result;
-      knownVersion = null;
     }
-    throw new IllegalStateException("Progress version conflicts exhausted for job " + jobId);
   }
 
   @Override

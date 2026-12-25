@@ -23,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -35,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
+import run.ratchet.tck.store.JdbcLockWait;
 import run.ratchet.tck.store.JpaContainerFixture;
 import run.ratchet.tck.store.JpaContainerFixture.NativeQueryEvent;
 import run.ratchet.tck.store.sql.AbstractSqlBusinessKeyHoldRaceTest;
@@ -46,6 +49,129 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
   @Override
   protected JpaContainerFixture fixture() {
     return fixture;
+  }
+
+  @Test
+  void deleteDoesNotWaitForAnotherOwnersReservation() throws Exception {
+    var store = fixture.store();
+    String key = "reassigned-" + UUID.randomUUID();
+    var old = fixture.newPendingJob();
+    old.setBusinessKey(key);
+    store.create(old);
+    assertTrue(store.cancelJob(old.getId()));
+    var current = fixture.newPendingJob();
+    current.setBusinessKey(key);
+    store.create(current);
+
+    try (var locker = fixture.openConnection();
+        var lock =
+            locker.prepareStatement(
+                """
+                SELECT owner_job_id FROM scheduler_business_key_reservation
+                WHERE business_key = ? FOR UPDATE
+                """)) {
+      locker.setAutoCommit(false);
+      lock.setString(1, key);
+      try (var rows = lock.executeQuery()) {
+        assertTrue(rows.next());
+        assertEquals(current.getId(), MysqlJobRowMapper.uuidOrNull(rows.getBytes(1)));
+      }
+      var executor = Executors.newSingleThreadExecutor();
+      try {
+        var deletion = executor.submit(() -> store.deleteJobsByIds(List.of(old.getId())));
+        assertEquals(1, deletion.get(10, TimeUnit.SECONDS));
+      } finally {
+        locker.rollback();
+        executor.shutdownNow();
+        assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
+      }
+    }
+    assertEquals(1, countReservations(key));
+  }
+
+  @Test
+  void releaseDeletesHoldWhenJobIsMissing() throws Exception {
+    var store = fixture.store();
+    var job = fixture.newPendingJob();
+    String key = "orphan-release-" + UUID.randomUUID();
+    job.setBusinessKey(key);
+    store.create(job);
+    var claim = store.claimNextBatch(1, "orphan-node").get(0);
+    assertTrue(store.cancelRunningJob(job.getId(), Instant.now().plusSeconds(3600)));
+    try (var connection = fixture.openConnection();
+        var delete =
+            connection.prepareStatement("DELETE FROM scheduler_job WHERE business_key = ?")) {
+      delete.setString(1, key);
+      assertEquals(1, delete.executeUpdate());
+    }
+    assertTrue(store.releaseBusinessKeyHold(job.getId(), claim.getClaimSeq()));
+    assertEquals(0, countReservations(key));
+  }
+
+  @Test
+  void twoReleasesWaitForASharedHoldLock() throws Exception {
+    var store = fixture.store();
+    var job = fixture.newPendingJob();
+    String key = "shared-" + UUID.randomUUID();
+    job.setBusinessKey(key);
+    store.create(job);
+    var id = job.getId();
+    var claimed = store.claimNextBatch(1, "shared-node").get(0);
+    assertEquals(id, claimed.getId());
+    assertTrue(store.cancelRunningJob(id, Instant.now().plusSeconds(3600)));
+    try (var locker = fixture.openConnection();
+        var lock =
+            locker.prepareStatement(
+                """
+                SELECT business_key FROM scheduler_business_key_reservation
+                WHERE business_key = ? LOCK IN SHARE MODE
+                """)) {
+      locker.setAutoCommit(false);
+      lock.setString(1, key);
+      try (var rows = lock.executeQuery()) {
+        assertTrue(rows.next());
+      }
+      var executor = Executors.newFixedThreadPool(2);
+      var failures = new CopyOnWriteArrayList<Throwable>();
+      var firstRead = new CompletableFuture<Long>();
+      var resume = new CompletableFuture<Void>();
+      var secondSession = new CompletableFuture<Long>();
+      try {
+        fixture.observeTransientFailures((method, failure) -> failures.add(failure));
+        fixture.observeNativeQueries(
+            (sql, event) -> {
+              if (event.completed()
+                  && sql.contains("scheduler_business_key_reservation")
+                  && sql.contains("LOCK IN SHARE MODE")
+                  && firstRead.complete(sessionId())) {
+                resume.orTimeout(30, TimeUnit.SECONDS).join();
+              } else if (!event.completed() && firstRead.isDone() && !secondSession.isDone()) {
+                secondSession.complete(sessionId());
+              }
+            });
+        var first = executor.submit(() -> store.releaseBusinessKeyHold(id, claimed.getClaimSeq()));
+        long firstSession = firstRead.get(10, TimeUnit.SECONDS);
+        // Let the second release reach the job lock before the first upgrades its hold lock.
+        // If both can read the hold shared, the second waits at DELETE and the upgrades cycle.
+        var second = executor.submit(() -> store.releaseBusinessKeyHold(id, claimed.getClaimSeq()));
+        assertTrue(
+            waitForLockWaitOrReturn(secondSession.get(10, TimeUnit.SECONDS), new AtomicBoolean()));
+        resume.complete(null);
+        assertTrue(waitForLockWaitOrReturn(firstSession, new AtomicBoolean()), failures::toString);
+        locker.commit();
+        assertTrue(first.get(30, TimeUnit.SECONDS));
+        assertFalse(second.get(30, TimeUnit.SECONDS));
+        assertTrue(failures.isEmpty(), failures::toString);
+        assertEquals(0, countReservations(key));
+      } finally {
+        resume.complete(null);
+        fixture.observeNativeQueries((sql, event) -> {});
+        fixture.observeTransientFailures((method, failure) -> {});
+        locker.rollback();
+        executor.shutdownNow();
+        assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
+      }
+    }
   }
 
   @Test
@@ -94,7 +220,7 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
         fixture.observeNativeQueries(
             (sql, event) -> {
               if (Thread.currentThread() == caller
-                  && isUnlockedHoldRead(sql, event)
+                  && isReleaseJobLock(sql, event)
                   && fired.compareAndSet(false, true)) {
                 long sessionId = fixture.currentSessionId("SELECT CONNECTION_ID()");
                 try {
@@ -114,7 +240,7 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
         boolean released = store.releaseBusinessKeyHold(id, claimSeq);
         returned.set(true);
         assertFalse(released);
-        assertTrue(fired.get(), "The unlocked hold read must trigger the insert");
+        assertTrue(fired.get(), "The job lock must trigger the insert");
         assertEquals(1, insert.get().get(30, TimeUnit.SECONDS));
         assertTrue(failures.isEmpty(), "Transient store failures: " + failures);
       } finally {
@@ -167,7 +293,7 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
         var returned = new AtomicBoolean();
         fixture.observeNativeQueries(
             (sql, event) -> {
-              if (isUnlockedHoldRead(sql, event) && !sessionId.isDone()) {
+              if (isReleaseJobLock(sql, event) && !sessionId.isDone()) {
                 sessionId.complete(fixture.currentSessionId("SELECT CONNECTION_ID()"));
               }
             });
@@ -279,13 +405,11 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
         && normalized.contains("FOR UPDATE SKIP LOCKED");
   }
 
-  private static boolean isUnlockedHoldRead(String sql, NativeQueryEvent event) {
+  private static boolean isReleaseJobLock(String sql, NativeQueryEvent event) {
     if (!event.completed() || !event.operation().equals("getResultList")) return false;
     String normalized = sql.replaceAll("\\s+", " ").trim().toUpperCase(Locale.ROOT);
-    return normalized.startsWith(
-            "SELECT BUSINESS_KEY FROM SCHEDULER_BUSINESS_KEY_RESERVATION WHERE OWNER_JOB_ID = ?")
-        && !normalized.contains("LOCK IN SHARE MODE")
-        && !normalized.contains("FOR UPDATE");
+    return normalized.startsWith("SELECT BUSINESS_KEY FROM SCHEDULER_JOB ")
+        && normalized.contains("FOR UPDATE");
   }
 
   private void sweepAndLockDeletedHold(Connection inserter, String key) throws SQLException {
@@ -362,5 +486,23 @@ class MysqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTest {
       inserter.commit();
       return count;
     }
+  }
+
+  @Override
+  protected long sessionId() {
+    return fixture.currentSessionId("SELECT CONNECTION_ID()");
+  }
+
+  @Override
+  protected boolean awaitBlockedSession(long waiter, long holder, Duration timeout) {
+    // Root is needed because the view reads INNODB_TRX.
+    return JdbcLockWait.awaitBlockedSession(
+        () ->
+            DriverManager.getConnection(
+                MysqlTestFixture.jdbcUrl(), "root", MysqlTestFixture.password()),
+        "SELECT COUNT(*) FROM sys.innodb_lock_waits WHERE waiting_pid = ? AND blocking_pid = ?",
+        timeout,
+        waiter,
+        holder);
   }
 }

@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -4072,31 +4073,31 @@ class JobTaskTest {
   @Test
   @SuppressWarnings("unchecked")
   void checkpointsFlushBeforeSuccessAndCloseOnExit() throws Exception {
-    assertCheckpointFinalFlush(false, false, false);
+    assertFinalFlush(false, FlushFailure.NONE);
   }
 
   @Test
   @SuppressWarnings("unchecked")
   void throwingFinalFlushDoesNotChangeSuccess() throws Exception {
-    assertCheckpointFinalFlush(false, true, false);
+    assertFinalFlush(false, FlushFailure.PERMANENT);
   }
 
   @Test
   @SuppressWarnings("unchecked")
   void checkpointsFlushBeforeFailureHandling() throws Exception {
-    assertCheckpointFinalFlush(true, false, false);
+    assertFinalFlush(true, FlushFailure.NONE);
   }
 
   @Test
   @SuppressWarnings("unchecked")
   void checkpointsFlushBeforeFailureHandlingEvenWhenFlushThrows() throws Exception {
-    assertCheckpointFinalFlush(true, true, false);
+    assertFinalFlush(true, FlushFailure.PERMANENT);
   }
 
   @Test
   @SuppressWarnings("unchecked")
-  void interruptedWorkerSkipsFinalFlush() throws Exception {
-    assertCheckpointFinalFlush(false, false, true);
+  void interruptedWorkerTriesFinalFlushOnce() throws Exception {
+    assertFinalFlush(false, FlushFailure.INTERRUPTED);
   }
 
   @Test
@@ -4205,9 +4206,307 @@ class JobTaskTest {
     }
   }
 
+  @Test
+  void retriesBothFinalWritesBeforeSuccess() throws Exception {
+    assertFinalFlush(false, FlushFailure.ONCE);
+  }
+
+  @Test
+  void retriesBothFinalWritesBeforeFailure() throws Exception {
+    assertFinalFlush(true, FlushFailure.ONCE);
+  }
+
+  @Test
+  void exhaustedFinalWritesWarnAndCountEachLoss() throws Exception {
+    assertFinalFlush(false, FlushFailure.ALWAYS);
+  }
+
+  @Test
+  void interruptDuringFinalRetryStopsBothRetryLoops() throws Exception {
+    assertFinalFlush(false, FlushFailure.INTERRUPT);
+  }
+
+  @Test
+  void supersedeDuringFinalRetryStopsBothRetryLoops() throws Exception {
+    assertFinalFlush(false, FlushFailure.SUPERSEDE);
+  }
+
+  @Test
+  void attachedFlushTriesBothOnceWithoutWaiting() throws Exception {
+    assertFinalFlush(false, FlushFailure.ATTACHED);
+  }
+
+  @Test
+  void closingFinalizationDuringWaitStopsRetries() throws Exception {
+    assertFinalFlush(false, FlushFailure.CLOSE);
+  }
+
+  @Test
+  void rejectedCheckpointStopsFinalWritesWithoutLoss() throws Exception {
+    assertFinalFlush(false, FlushFailure.REJECTED);
+  }
+
+  @Test
+  void shutdownSavesBeforeResetWhileWorkerStartsFinalFlush() throws Exception {
+    var scenario = pendingContinuationCheckpoint();
+    var attempt = scenario.attempt();
+    var reset = new AtomicBoolean();
+    var saved = new AtomicBoolean();
+    when(scenario
+            .store()
+            .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L)))
+        .thenAnswer(
+            call -> {
+              if (reset.get()) return StateWriteResult.SUPERSEDED;
+              saved.set(true);
+              return StateWriteResult.UPDATED;
+            });
+    beforeWorkerFlush(
+        writer -> {
+          Assertions.assertTrue(attempt.beginFinalStateFlush());
+          runDuringWorkerPause(writer::flushForShutdown);
+          reset.set(true);
+          writer.flushFinal();
+        });
+
+    jobTask.call();
+
+    Assertions.assertTrue(reset.get());
+    Assertions.assertTrue(saved.get(), "Shutdown must save before the claim reset");
+    verify(observabilityFacade, never()).recordFinalStateWriteLost(anyString());
+  }
+
+  @Test
+  void watchdogSavesDuringContinuationRetryWait() throws Exception {
+    var scenario = pendingContinuationCheckpoint();
+    var attempt = scenario.attempt();
+    when(scenario.store().initState(eq(JOB_UUID), anyString(), anyString(), eq(7L)))
+        .thenThrow(new RatchetTransientStoreException("store failed"))
+        .thenReturn(StateWriteResult.UPDATED);
+    jobTask.setRetrySleeper(
+        ms -> {
+          Assertions.assertTrue(attempt.claimTimeoutForWatchdog());
+          runDuringWorkerPause(attempt::flushStateQuietly);
+        });
+
+    jobTask.call();
+
+    verify(scenario.store(), times(2))
+        .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), contains("pending"), eq(7L));
+    verify(observabilityFacade, never()).recordFinalStateWriteLost(anyString());
+  }
+
+  @Test
+  void shutdownSavesWhileWatchdogTaskIsQueued() throws Exception {
+    var scenario = pendingContinuationCheckpoint();
+    var attempt = scenario.attempt();
+    var admission = new FinalizationAdmission();
+    attempt.bindFinalizationAdmission(admission);
+    beforeWorkerFlush(
+        writer -> {
+          Assertions.assertTrue(attempt.claimTimeoutForWatchdog());
+          admission.close();
+          runDuringWorkerPause(writer::flushForShutdown);
+        });
+
+    jobTask.call();
+
+    verify(scenario.store())
+        .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), contains("pending"), eq(7L));
+    verify(observabilityFacade, never()).recordFinalStateWriteLost(anyString());
+  }
+
+  private void beforeWorkerFlush(Consumer<JobCheckpointWriter> action) {
+    // The second status read checks for cancellation after the body returns.
+    when(jobStore.getJobStatus(JOB_UUID))
+        .thenReturn(JobStatus.RUNNING)
+        .thenAnswer(
+            call -> {
+              var writer = ArgumentCaptor.forClass(JobCheckpointWriter.class);
+              verify(jobStateFlusher).markDirty(writer.capture());
+              action.accept(writer.getValue());
+              return JobStatus.RUNNING;
+            });
+  }
+
+  private static void runDuringWorkerPause(Runnable action) {
+    var task = new FutureTask<Void>(action, null);
+    new Thread(task).start();
+    try {
+      Assertions.assertDoesNotThrow(() -> task.get(5, TimeUnit.SECONDS));
+    } finally {
+      task.cancel(true);
+    }
+  }
+
+  private ContinuationScenario pendingContinuationCheckpoint() throws Exception {
+    var scenario =
+        continuationScenario(
+            () -> {
+              JobContext.current().checkpoint("pending");
+              checkpointCommit.run();
+              JobContext.current().requestContinuation();
+            },
+            2);
+    when(checkpointRegistrar.registerAfterCommit(any()))
+        .thenAnswer(
+            call -> {
+              checkpointCommit = call.getArgument(0);
+              return AfterCommitRegistrar.Result.REGISTERED;
+            });
+    lenient()
+        .when(scenario.store().initState(eq(JOB_UUID), anyString(), anyString(), eq(7L)))
+        .thenReturn(StateWriteResult.UPDATED);
+    return scenario;
+  }
+
+  @Test
+  void shutdownAndWorkerCountTheSameCheckpointLossOnce() throws Exception {
+    JobStateStore state =
+        runWithShutdownDrain(
+            store -> {
+              when(store.initState(
+                      eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L)))
+                  .thenThrow(new IllegalStateException("store failed"));
+              when(store.initState(
+                      eq(JOB_UUID), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L)))
+                  .thenReturn(StateWriteResult.UPDATED);
+            });
+
+    verify(state, times(2))
+        .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L));
+    verify(observabilityFacade).recordFinalStateWriteLost("checkpoint");
+  }
+
+  @Test
+  void workerSavesItsLastStateAfterAShutdownDrain() throws Exception {
+    JobStateStore state =
+        runWithShutdownDrain(
+            store -> {
+              when(store.initState(eq(JOB_UUID), anyString(), anyString(), eq(7L)))
+                  .thenReturn(StateWriteResult.UPDATED);
+              when(store.updateState(eq(JOB_UUID), anyString(), anyString(), eq(0), eq(7L)))
+                  .thenReturn(StateWriteResult.UPDATED);
+            });
+
+    verify(state)
+        .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), contains("drained"), eq(7L));
+    verify(state)
+        .updateState(
+            eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), contains("last"), eq(0), eq(7L));
+    verify(state).initState(eq(JOB_UUID), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L));
+    verify(observabilityFacade, never()).recordFinalStateWriteLost(anyString());
+  }
+
+  @Test
+  void shutdownDrainTriesTheCheckpointOnceAndCountsTheLoss() throws Exception {
+    JobStateStore state =
+        runWithShutdownDrain(
+            store ->
+                when(store.initState(eq(JOB_UUID), anyString(), anyString(), eq(7L)))
+                    .thenThrow(new RatchetTransientStoreException("store failed"))
+                    .thenReturn(StateWriteResult.UPDATED));
+
+    verify(state, times(2))
+        .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L));
+    verify(observabilityFacade).recordFinalStateWriteLost("checkpoint");
+    verify(observabilityFacade, never()).recordFinalStateWriteLost("progress");
+  }
+
+  /** Drains during the body, as shutdown does, then lets the worker report and finish. */
   @SuppressWarnings("unchecked")
-  private void assertCheckpointFinalFlush(boolean failure, boolean flushThrows, boolean interrupted)
-      throws Exception {
+  private JobStateStore runWithShutdownDrain(Consumer<JobStateStore> writes) throws Exception {
+    JobEntity job = createTestJob();
+    initJobTaskWithDefaultStubs(job);
+    jobTask.attach(
+        new Attempt(JOB_UUID, FIXED_NOW.plusSeconds(30), 30, FIXED_NOW, 0, 7L, "node-1"));
+    when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
+    when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
+    JobStateStore state = pendingCheckpointStore();
+    lenient().when(state.getState(eq(JOB_UUID), anyString())).thenReturn(Optional.empty());
+    writes.accept(state);
+    jobTask.setRetrySleeper(ms -> Assertions.fail("No save may wait for a retry"));
+    when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
+        .thenAnswer(
+            call -> {
+              JobContext.current().checkpoint("drained");
+              checkpointCommit.run();
+              JobContext.current().progress(1, 2);
+              ArgumentCaptor<FlushableState> queued = ArgumentCaptor.forClass(FlushableState.class);
+              verify(jobStateFlusher, times(2)).markDirty(queued.capture());
+              var drain = new JobStateFlusher(RatchetOptions.defaults());
+              queued.getAllValues().forEach(drain::markDirty);
+              drain.flushAll();
+              verify(state, never())
+                  .initState(eq(JOB_UUID), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L));
+              JobContext.current().checkpoint("last");
+              checkpointCommit.run();
+              return "done";
+            });
+    when(lifecycleFacade.completeSuccess(
+            any(JobEntity.class),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            anyLong(),
+            nullable(Integer.class)))
+        .thenReturn(true);
+    Assertions.assertDoesNotThrow(jobTask::call);
+    return state;
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void cancellationFoundAfterBodyReturnsSkipsBothFinalWrites() throws Exception {
+    JobEntity job = cancelScenario(false);
+    jobTask.attach(cancelAttempt());
+    JobStateStore state = pendingCheckpointStore();
+    when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
+        .thenAnswer(
+            call -> {
+              JobContext.current().checkpoint("pending");
+              checkpointCommit.run();
+              JobContext.current().progress(1, 2);
+              return "done";
+            });
+
+    jobTask.call();
+
+    verifyCanceledExecution(job);
+    verifyNoInteractions(state);
+    verify(observabilityFacade, never()).recordFinalStateWriteLost(anyString());
+  }
+
+  @Test
+  void canceledWorkerSkipsBothFinalWrites() throws Exception {
+    assertFinalFlush(false, FlushFailure.CANCELED);
+  }
+
+  @Test
+  void supersededWorkerSkipsBothFinalWrites() throws Exception {
+    assertFinalFlush(false, FlushFailure.STALE);
+  }
+
+  private enum FlushFailure {
+    CANCELED,
+    STALE,
+    REJECTED,
+    ATTACHED,
+    CLOSE,
+    NONE,
+    PERMANENT,
+    ONCE,
+    ALWAYS,
+    INTERRUPTED,
+    INTERRUPT,
+    SUPERSEDE
+  }
+
+  @SuppressWarnings("unchecked")
+  private void assertFinalFlush(boolean failure, FlushFailure mode) throws Exception {
+    boolean interrupted = mode == FlushFailure.INTERRUPTED;
     JobEntity job = createTestJob();
     initJobTaskWithDefaultStubs(job);
     Attempt attempt =
@@ -4224,10 +4523,36 @@ class JobTaskTest {
             stateStore.initState(
                 eq(JOB_UUID), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L)))
         .thenReturn(StateWriteResult.UPDATED);
-    if (flushThrows) {
-      when(stateStore.initState(
-              eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L)))
-          .thenThrow(new IllegalStateException("store failed"));
+    FinalizationAdmission admission = new FinalizationAdmission();
+    if (mode == FlushFailure.CLOSE) attempt.bindFinalizationAdmission(admission);
+    List<Long> sleeps = new ArrayList<>();
+    jobTask.setRetrySleeper(
+        ms -> {
+          if (mode == FlushFailure.CLOSE) admission.close();
+          if (mode == FlushFailure.ALWAYS) {
+            // A timer may already have taken these writers out of the dirty queue.
+            ArgumentCaptor<FlushableState> queued = ArgumentCaptor.forClass(FlushableState.class);
+            verify(jobStateFlusher, times(2)).markDirty(queued.capture());
+            queued.getAllValues().forEach(FlushableState::flush);
+          }
+          sleeps.add(ms);
+          if (mode == FlushFailure.INTERRUPT) throw new InterruptedException();
+          if (mode == FlushFailure.SUPERSEDE) attempt.markSuperseded();
+        });
+    boolean skip = mode == FlushFailure.CANCELED || mode == FlushFailure.STALE;
+    boolean checkpointOnly = mode == FlushFailure.REJECTED || mode == FlushFailure.SUPERSEDE;
+    if (!skip && mode != FlushFailure.NONE) {
+      for (String namespace : List.of(JobCheckpointWriter.NAMESPACE, JobProgressWriter.NAMESPACE)) {
+        if (checkpointOnly && namespace.equals(JobProgressWriter.NAMESPACE)) continue;
+        var write = when(stateStore.initState(eq(JOB_UUID), eq(namespace), anyString(), eq(7L)));
+        if (mode == FlushFailure.REJECTED) write.thenReturn(StateWriteResult.SUPERSEDED);
+        else if (mode == FlushFailure.PERMANENT)
+          write.thenThrow(new IllegalStateException("store failed"));
+        else {
+          var failed = write.thenThrow(new RatchetTransientStoreException("store failed"));
+          if (mode == FlushFailure.ONCE) failed.thenReturn(StateWriteResult.UPDATED);
+        }
+      }
     }
     RuntimeException error = new IllegalStateException("payload failed");
     when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
@@ -4236,6 +4561,12 @@ class JobTaskTest {
               JobContext.current().checkpoint("pending");
               checkpointCommit.run();
               JobContext.current().progress(5, 5);
+              if (mode == FlushFailure.CANCELED) attempt.requestUserCancel();
+              if (mode == FlushFailure.STALE) attempt.markSuperseded();
+              if (mode == FlushFailure.ATTACHED) {
+                Assertions.assertTrue(attempt.claimTimeoutForWatchdog());
+                attempt.flushStateQuietly();
+              }
               if (interrupted) Thread.currentThread().interrupt();
               if (failure) throw error;
               return "done";
@@ -4257,6 +4588,9 @@ class JobTaskTest {
               nullable(Integer.class)))
           .thenReturn(true);
     }
+    Logger logger = Logger.getLogger(JobTask.class.getName());
+    Handler handler = mock(Handler.class);
+    logger.addHandler(handler);
     try {
       Assertions.assertDoesNotThrow(jobTask::call);
       ArgumentCaptor<JobCheckpointWriter> writer =
@@ -4265,19 +4599,47 @@ class JobTaskTest {
       ArgumentCaptor<JobProgressWriter> progress = ArgumentCaptor.forClass(JobProgressWriter.class);
       verify(jobStateFlusher).markDirty(progress.capture());
       InOrder order = inOrder(stateStore, lifecycleFacade, jobStateFlusher);
-      if (interrupted) {
-        verify(stateStore, never()).initState(any(), anyString(), anyString(), anyLong());
-        verify(stateStore, never()).getState(any(), anyString());
-      } else {
-        order.verify(stateStore).getState(JOB_UUID, JobCheckpointWriter.NAMESPACE);
-        order
-            .verify(stateStore)
-            .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L));
-      }
-      if (!interrupted) {
-        order
-            .verify(stateStore)
-            .initState(eq(JOB_UUID), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L));
+      int tries = mode == FlushFailure.ALWAYS ? 3 : mode == FlushFailure.ONCE ? 2 : 1;
+      Assertions.assertEquals(
+          switch (mode) {
+            case ALWAYS -> 4;
+            case ONCE -> 2;
+            case INTERRUPT, SUPERSEDE, CLOSE -> 1;
+            default -> 0;
+          },
+          sleeps.size());
+      Assertions.assertTrue(sleeps.stream().mapToLong(Long::longValue).sum() < 2000);
+      if (interrupted || mode == FlushFailure.INTERRUPT)
+        Assertions.assertTrue(Thread.currentThread().isInterrupted());
+      if (skip) verifyNoInteractions(stateStore);
+      for (String kind : List.of("checkpoint", "progress")) {
+        boolean skipped = skip || (checkpointOnly && kind.equals("progress"));
+        if (skipped) {
+          verify(stateStore, never()).getState(JOB_UUID, "ratchet." + kind);
+          verify(stateStore, never())
+              .initState(eq(JOB_UUID), eq("ratchet." + kind), anyString(), eq(7L));
+        } else {
+          ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+          order
+              .verify(stateStore, times(tries))
+              .initState(eq(JOB_UUID), eq("ratchet." + kind), json.capture(), eq(7L));
+          Assertions.assertEquals(1, json.getAllValues().stream().distinct().count());
+        }
+        boolean lost =
+            !skipped
+                && switch (mode) {
+                  case REJECTED, SUPERSEDE, NONE, ONCE -> false;
+                  default -> true;
+                };
+        verify(observabilityFacade, times(lost ? 1 : 0)).recordFinalStateWriteLost(kind);
+        verify(handler, times(lost ? 1 : 0))
+            .publish(
+                argThat(
+                    r ->
+                        r.getLevel().intValue() >= Level.WARNING.intValue()
+                            && r.getMessage()
+                                .contains("Final " + kind + " flush failed for job " + JOB_UUID)
+                            && (!lost || r.getThrown() != null)));
       }
       if (failure)
         order
@@ -4295,21 +4657,12 @@ class JobTaskTest {
                 anyLong(),
                 anyLong(),
                 nullable(Integer.class));
-      order.verify(jobStateFlusher).remove(writer.getValue());
+      if (mode == FlushFailure.REJECTED) verify(jobStateFlusher).remove(writer.getValue());
+      else order.verify(jobStateFlusher).remove(writer.getValue());
       Assertions.assertFalse(writer.getValue().hasUnflushed());
       verify(jobStateFlusher).remove(progress.getValue());
-      if (interrupted) {
-        // The worker has already closed the writer; the watchdog must still flush its pending
-        // value.
-        Thread.interrupted();
-        attempt.markSuperseded();
-        attempt.flushStateQuietly();
-        verify(stateStore)
-            .initState(eq(JOB_UUID), eq(JobProgressWriter.NAMESPACE), anyString(), eq(7L));
-        verify(stateStore)
-            .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L));
-      }
     } finally {
+      logger.removeHandler(handler);
       Thread.interrupted();
     }
   }
@@ -5563,15 +5916,20 @@ class JobTaskTest {
     jobTask.attach(attempt);
     when(jobStore.getJobStatus(JOB_UUID)).thenReturn(JobStatus.RUNNING);
     when(resilienceStrategy.isServiceAvailable(anyString())).thenReturn(true);
+    JobStateStore stateStore = pendingCheckpointStore();
     when(resilienceStrategy.execute(anyString(), any(), any(Callable.class)))
         .thenAnswer(
             call -> {
+              JobContext.current().checkpoint("pending");
+              checkpointCommit.run();
               attempt.markSuperseded();
               throw new IllegalStateException("claim lost");
             });
 
     jobTask.call();
 
+    verifyNoInteractions(stateStore);
+    verify(observabilityFacade, never()).recordFinalStateWriteLost(anyString());
     verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
     verify(lifecycleFacade, never())
         .completeFailure(any(), any(), anyBoolean(), nullable(Integer.class));
@@ -5868,7 +6226,7 @@ class JobTaskTest {
   }
 
   @Test
-  void bodyLeavingInterruptFlagSet_skipsCheckpointFlush() throws Exception {
+  void bodyLeavingInterruptFlagSet_flushesCheckpointOnce() throws Exception {
     assertBodyInterruptionFlush(true);
   }
 
@@ -5895,18 +6253,11 @@ class JobTaskTest {
     try {
       jobTask.call();
       Assertions.assertTrue(Thread.currentThread().isInterrupted());
-      if (flagSet) {
-        verify(stateStore, never()).initState(any(), anyString(), anyString(), anyLong());
-        verify(lifecycleFacade).completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(0));
-      } else {
-        InOrder order = inOrder(stateStore, lifecycleFacade);
-        order
-            .verify(stateStore)
-            .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L));
-        order
-            .verify(lifecycleFacade)
-            .completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(0));
-      }
+      InOrder order = inOrder(stateStore, lifecycleFacade);
+      order
+          .verify(stateStore)
+          .initState(eq(JOB_UUID), eq(JobCheckpointWriter.NAMESPACE), anyString(), eq(7L));
+      order.verify(lifecycleFacade).completeFailure(any(), eq(JobStatus.RUNNING), eq(false), eq(0));
     } finally {
       Thread.interrupted();
     }
@@ -9268,10 +9619,19 @@ class JobTaskTest {
     Attempt attempt = cancelAttempt();
     jobTask.attach(attempt);
     attempt.requestUserCancel();
-    failBody(() -> new CancellationRequestedException("user stop"));
+    JobStateStore state = pendingCheckpointStore();
+    failBody(
+        () -> {
+          JobContext.current().checkpoint("pending");
+          checkpointCommit.run();
+          JobContext.current().progress(1, 2);
+          return new CancellationRequestedException("user stop");
+        });
 
     jobTask.call();
 
+    verifyNoInteractions(state);
+    verify(observabilityFacade, never()).recordFinalStateWriteLost(anyString());
     verifyCanceledExecution(job);
     verify(jobStore, never()).retryClaim(any(ClaimRetry.class));
     verify(timeout, never()).processCooperativeTimeout(any());

@@ -57,6 +57,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.UPDATED_AT;
 import static run.ratchet.store.mongodb.MongoFieldNames.VERSION;
 import static run.ratchet.store.mongodb.MongoJobCrudOperations.ORPHAN_EXECUTION_CLOSE_BATCH;
 import static run.ratchet.store.mongodb.MongoStoreContext.TRANSACTION_OPTIONS;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 
 import com.mongodb.ReadPreference;
 import com.mongodb.TransactionOptions;
@@ -401,7 +402,7 @@ final class MongoJobLifecycleOperations
                   if (result.getModifiedCount() == 0) {
                     return false;
                   }
-                  reservations.releaseByOwner(session, jobId);
+                  reservations.releaseByOwner(session, jobId, OWNER_TABLE_QUEUE);
                   batches.incrementCompletedAtomic(
                       session, batchId, JobCompletionPlan.batchContributionMs(durationMs));
                   return true;
@@ -897,7 +898,7 @@ final class MongoJobLifecycleOperations
                                   set(UPDATED_AT, DocumentMapper.toDate(now)),
                                   set(TERMINATED_AT, DocumentMapper.toDate(now)),
                                   inc(VERSION, 1)));
-                  reservations.releaseByOwners(session, ids);
+                  reservations.releaseByOwners(session, ids, OWNER_TABLE_QUEUE);
                   return (int) result.getModifiedCount();
                 },
                 TRANSACTION_OPTIONS);

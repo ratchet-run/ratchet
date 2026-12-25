@@ -24,6 +24,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -40,6 +41,47 @@ import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.mysql.converter.UuidByteArrayConverter;
 
 class MysqlBusinessKeyReservationsTest {
+
+  @Test
+  void sweepLocksJobsBeforeHoldsAndDeletesThePageInOneStatement() {
+    var em = mock(EntityManager.class);
+    var first = UuidByteArrayConverter.toBytes(new UUID(0, 1));
+    var busy = UuidByteArrayConverter.toBytes(new UUID(0, 2));
+    var last = UuidByteArrayConverter.toBytes(new UUID(0, 3));
+    var candidates = mock(Query.class, RETURNS_SELF);
+    var present = mock(Query.class, RETURNS_SELF);
+    var jobs = mock(Query.class, RETURNS_SELF);
+    var holds = mock(Query.class, RETURNS_SELF);
+    var delete = mock(Query.class, RETURNS_SELF);
+    List<String> statements = new ArrayList<>();
+    var queries = List.of(candidates, present, jobs, holds, delete);
+    when(em.createNativeQuery(anyString()))
+        .thenAnswer(
+            call -> {
+              statements.add(call.getArgument(0));
+              return queries.get(statements.size() - 1);
+            });
+    var a = new Object[] {"a", first, 1};
+    var b = new Object[] {"b", busy, 2};
+    var c = new Object[] {"c", last, 3};
+    when(candidates.getResultList()).thenReturn(List.of(c, b, a));
+    when(present.getResultList()).thenReturn(List.of(first, busy, last));
+    when(jobs.getResultList()).thenReturn(List.of(first, last));
+    when(holds.getResultList()).thenReturn(List.of(a, c));
+    when(delete.executeUpdate()).thenReturn(2);
+    var reservations = new MysqlBusinessKeyReservations(new MysqlStoreContext(em, null));
+
+    assertEquals(2, reservations.releaseBusinessKeyHolds(List.of("node")));
+    assertEquals(5, statements.size());
+    assertTrue(statements.get(2).contains("ORDER BY job_id FOR UPDATE SKIP LOCKED"));
+    assertTrue(statements.get(3).contains("FORCE INDEX (PRIMARY)"));
+    assertTrue(statements.get(3).contains("business_key IN (?,?)"));
+    verify(holds).setParameter(1, "a");
+    verify(holds).setParameter(2, "c");
+    assertTrue(statements.get(4).contains("business_key IN (?,?)"));
+    verify(delete).setParameter(1, "a");
+    verify(delete).setParameter(2, "c");
+  }
 
   @Test
   void tryReserveRejectsOverlongKeyBeforeSql() {
@@ -118,7 +160,7 @@ class MysqlBusinessKeyReservationsTest {
     MysqlBusinessKeyReservations reservations =
         new MysqlBusinessKeyReservations(new MysqlStoreContext(em, null));
 
-    reservations.deleteReservationsByOwners(List.of());
+    reservations.deleteReservationsByOwners(List.of(), OWNER_TABLE_QUEUE);
 
     assertEquals(0, nativeQueries.get());
   }
@@ -162,12 +204,15 @@ class MysqlBusinessKeyReservationsTest {
     MysqlBusinessKeyReservations reservations =
         new MysqlBusinessKeyReservations(new MysqlStoreContext(em, null));
 
-    reservations.deleteReservationsByOwners(List.of(first, second));
+    reservations.deleteReservationsByOwners(List.of(first, second), OWNER_TABLE_QUEUE);
 
     assertEquals(
-        "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN (?,?)", sql.get(0));
+        "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN (?,?) AND owner_table"
+            + " = ?",
+        sql.get(0));
     assertArrayEquals(UuidByteArrayConverter.toBytes(first), (byte[]) boundValues.get(0));
     assertArrayEquals(UuidByteArrayConverter.toBytes(second), (byte[]) boundValues.get(1));
+    assertEquals("QUEUE", boundValues.get(2));
     assertEquals(1, executeUpdates.get());
   }
 

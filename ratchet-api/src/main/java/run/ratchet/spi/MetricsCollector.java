@@ -99,6 +99,13 @@ public interface MetricsCollector {
   void successFinalizationStuck(UUID jobId, JobType type);
 
   /**
+   * Called when the final save of a buffered checkpoint or progress report fails.
+   *
+   * @param kind either {@code checkpoint} or {@code progress}
+   */
+  default void finalStateWriteLost(String kind) {}
+
+  /**
    * Called when the poller hits a transient store conflict while claiming work for an execution
    * role.
    */

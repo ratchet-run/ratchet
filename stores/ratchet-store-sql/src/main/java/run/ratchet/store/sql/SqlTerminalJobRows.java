@@ -21,10 +21,15 @@ import static run.ratchet.store.sql.AbstractJobRowMapper.IDX_JOB_ID;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import run.ratchet.api.JobStatus;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.ArchiveHelper;
 import run.ratchet.store.util.RowValues;
@@ -37,6 +42,17 @@ import run.ratchet.store.util.RowValues;
  */
 public final class SqlTerminalJobRows {
   private SqlTerminalJobRows() {}
+
+  /** Matches finished jobs whose type and status this node can read. */
+  public static final String ARCHIVE_CANDIDATE =
+      "c.terminal_status IN (%s) AND c.job_type IN (%s)"
+          .formatted(
+              names(Arrays.stream(JobStatus.values()).filter(JobStatus::isTerminal)),
+              names(Arrays.stream(JobExecutionType.values())));
+
+  private static String names(Stream<? extends Enum<?>> values) {
+    return values.map(value -> "'" + value.name() + "'").collect(Collectors.joining(", "));
+  }
 
   private static final String SELECT =
       """

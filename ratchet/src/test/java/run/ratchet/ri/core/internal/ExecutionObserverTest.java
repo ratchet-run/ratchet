@@ -78,6 +78,15 @@ class ExecutionObserverTest {
   }
 
   @Test
+  void lostFinalWriteIgnoresCollectorFailure() {
+    doThrow(new AssertionError("collector down"))
+        .when(metricsCollector)
+        .finalStateWriteLost("progress");
+    assertDoesNotThrow(() -> observer.recordFinalStateWriteLost("progress"));
+    verify(metricsCollector).finalStateWriteLost("progress");
+  }
+
+  @Test
   void recordJobStart_forwardsJobIdentityTypeAndPriorityToMetricsCollector() {
     JobEntity job = job(42L);
 

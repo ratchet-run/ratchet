@@ -19,7 +19,6 @@ import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.UUID;
 import run.ratchet.api.KeyRule;
 import run.ratchet.store.entity.JobEntity;
@@ -101,12 +100,23 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
     return i + 1;
   }
 
+  @Override
+  protected String holdReservationSql() {
+    return """
+    UPDATE scheduler_job j FORCE INDEX (PRIMARY)
+    STRAIGHT_JOIN scheduler_business_key_reservation r FORCE INDEX (PRIMARY)
+      ON r.business_key = j.business_key
+    SET r.held_until = ?, r.held_by_node = ?, r.held_claim_seq = ?
+    WHERE j.job_id = ? AND r.owner_job_id = ? AND r.owner_table = 'QUEUE'
+    """;
+  }
+
   // A locking read sees holds committed since the InnoDB REPEATABLE READ snapshot.
   @Override
   protected String heldOwnersSql(String placeholders) {
     return """
-    SELECT owner_job_id FROM scheduler_business_key_reservation
-    WHERE owner_job_id IN (%s) AND held_until IS NOT NULL
+    SELECT owner_job_id FROM scheduler_business_key_reservation FORCE INDEX (idx_bk_owner)
+    WHERE owner_job_id IN (%s) AND owner_table = 'QUEUE' AND held_until IS NOT NULL
     FOR UPDATE
     """
         .formatted(placeholders);
@@ -124,23 +134,9 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
         .formatted(placeholders, predicate);
   }
 
-  // Delete and archive lock the job row before they lock its hold through the owner index. The
-  // release locks the job row first too, so it waits for them before it locks the hold.
-  private static final Optional<String> RELEASE_JOB_LOCK_SQL =
-      Optional.of(
-          """
-          SELECT 1 FROM scheduler_job FORCE INDEX (PRIMARY) WHERE job_id = ? LOCK IN SHARE MODE
-          """);
-
-  @Override
-  protected Optional<String> releaseJobLockSql() {
-    return RELEASE_JOB_LOCK_SQL;
-  }
-
   // InnoDB lets an insert reuse a deleted row that purge has not removed yet. The insert locks
   // that row shared, then exclusive, and an exclusive request queued between the two deadlocks
-  // with it. The release read the hold without locks, so another transaction may have deleted it
-  // since. The first read locks the row exclusive but skips it when it is locked, so it never
+  // with it. The first read locks the row exclusively but skips a busy row, so it never
   // queues. A locked row is read again under a shared lock, which waits for an exclusive holder
   // but not for the insert's shared lock. The release deletes only a row that is still its hold.
   private static final List<String> RELEASE_LOCK_SQL =
@@ -149,7 +145,7 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
   private static String releaseLockRead(String lock) {
     return """
     SELECT 1 FROM scheduler_business_key_reservation FORCE INDEX (PRIMARY)
-    WHERE business_key = ? AND owner_job_id = ? AND held_claim_seq = ?
+    WHERE business_key = ? AND owner_job_id = ? AND owner_table = 'QUEUE' AND held_claim_seq = ?
       AND held_until IS NOT NULL
     %s
     """
@@ -157,20 +153,30 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
   }
 
   @Override
-  protected List<String> releaseLockSql() {
-    return RELEASE_LOCK_SQL;
+  protected List<String> releaseLockSql(boolean jobLocked) {
+    // Only the job lock serializes shared-to-exclusive upgrades. Leave a busy orphan
+    // for a sweep instead of letting two releases upgrade the same shared lock.
+    return jobLocked ? RELEASE_LOCK_SQL : RELEASE_LOCK_SQL.subList(0, 1);
   }
 
   // The delete must seek the primary key too. A scan of the expiry index locks each hold it
   // reads, so it would wait on a hold that another transaction has locked. MySQL accepts an
   // index hint only in the multiple-table form of DELETE.
   @Override
-  protected String deleteHoldSql(String predicate) {
+  protected String deleteSingleHoldSql() {
     return """
     DELETE r FROM scheduler_business_key_reservation r FORCE INDEX (PRIMARY)
-    WHERE r.business_key = ? AND r.owner_job_id = ? AND r.held_claim_seq = ?
-      AND %s
+    WHERE r.business_key = ? AND r.owner_job_id = ? AND r.owner_table = 'QUEUE' AND r.held_claim_seq = ?
+      AND r.held_until IS NOT NULL
+    """;
+  }
+
+  @Override
+  protected String deleteLockedSql(String placeholders) {
+    return """
+    DELETE r FROM scheduler_business_key_reservation r FORCE INDEX (PRIMARY)
+    WHERE r.business_key IN (%s) AND r.owner_table = 'QUEUE' AND r.held_until IS NOT NULL
     """
-        .formatted(predicate);
+        .formatted(placeholders);
   }
 }

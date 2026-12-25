@@ -25,6 +25,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -41,6 +42,7 @@ import org.mockito.ArgumentCaptor;
 import run.ratchet.ri.testutil.JsonbTestPayloadSerializer;
 import run.ratchet.store.spi.JobStateStore;
 import run.ratchet.store.spi.JobStateStore.StateWriteResult;
+import run.ratchet.store.spi.JobStateStore.VersionedState;
 
 class JobProgressWriterTest {
   private final UUID id = UUID.randomUUID();
@@ -57,6 +59,27 @@ class JobProgressWriterTest {
     when(store.getState(id, JobProgressWriter.NAMESPACE)).thenReturn(Optional.empty());
     when(store.initState(eq(id), anyString(), anyString(), eq(7L)))
         .thenReturn(StateWriteResult.UPDATED);
+  }
+
+  @Test
+  void lostUpdateReplyRecognizesCommittedValueWithoutWritingAgain() {
+    writable();
+    writer.report(1, 2);
+    writer.flush();
+    writer.report(2, 2);
+    String namespace = JobProgressWriter.NAMESPACE;
+    when(store.updateState(eq(id), eq(namespace), anyString(), eq(0), eq(7L)))
+        .thenThrow(new IllegalStateException("reply lost"))
+        .thenReturn(StateWriteResult.VERSION_CONFLICT);
+    assertThrows(IllegalStateException.class, writer::flush);
+    assertTrue(writer.hasUnflushed());
+    ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+    verify(store).updateState(eq(id), eq(namespace), json.capture(), eq(0), eq(7L));
+    when(store.getState(id, namespace))
+        .thenReturn(Optional.of(new VersionedState(json.getValue(), 1)));
+    writer.flush();
+    assertFalse(writer.hasUnflushed());
+    verify(store, never()).updateState(eq(id), eq(namespace), anyString(), eq(1), eq(7L));
   }
 
   @Test
