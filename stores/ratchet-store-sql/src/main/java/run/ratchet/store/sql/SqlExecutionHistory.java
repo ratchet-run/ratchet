@@ -16,7 +16,6 @@
 package run.ratchet.store.sql;
 
 import jakarta.persistence.FlushModeType;
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collections;
@@ -521,21 +520,19 @@ public final class SqlExecutionHistory {
         live.stream()
             .filter(log -> !log.getJobId().equals(stored.get(log.getId())))
             .map(log -> log.forStorage(owners.get(log.getJobId())))
-            // Job deletes lock in id order. On Oracle the insert itself waits for a deleted job.
+            // Job deletes lock in id order.
             .sorted(Comparator.comparing(row -> row.getJobId().toString()))
             .toList();
     int saved = live.size() - rows.size();
     if (rows.isEmpty()) return saved;
 
-    if (codec != SqlDialectCodec.ORACLE) {
-      var ordered = rows.stream().map(JobLogEntity::getJobId).distinct().toList();
-      var locked = new HashSet<UUID>();
-      for (int start = 0; start < ordered.size(); start += page) {
-        var chunk = ordered.subList(start, Math.min(start + page, ordered.size()));
-        for (Object id : selectIds(appendLockSql(), chunk)) locked.add(RowValues.uuidOrNull(id));
-      }
-      rows = rows.stream().filter(row -> locked.contains(row.getJobId())).toList();
+    var ordered = rows.stream().map(JobLogEntity::getJobId).distinct().toList();
+    var locked = new HashSet<UUID>();
+    for (int start = 0; start < ordered.size(); start += page) {
+      var chunk = ordered.subList(start, Math.min(start + page, ordered.size()));
+      for (Object id : selectIds(appendLockSql(), chunk)) locked.add(RowValues.uuidOrNull(id));
     }
+    rows = rows.stream().filter(row -> locked.contains(row.getJobId())).toList();
     // Ten columns per row. Respect Oracle's INSERT ALL and SQL Server's parameter limits.
     for (int start = 0; start < rows.size(); ) {
       int end = Math.min(start + 90, rows.size());
@@ -580,10 +577,13 @@ public final class SqlExecutionHistory {
           """;
       case SQLSERVER ->
           """
-          SELECT job_id FROM scheduler_job WITH (REPEATABLEREAD, ROWLOCK)
+          SELECT job_id FROM scheduler_job WITH (REPEATABLEREAD, ROWLOCK, FORCESEEK(pk_scheduler_job(job_id)))
           WHERE job_id IN (%s) ORDER BY job_id
           """;
-      case ORACLE -> throw new IllegalStateException("Oracle uses the foreign key");
+      case ORACLE ->
+          """
+          SELECT job_id FROM scheduler_job WHERE job_id IN (%s) ORDER BY job_id FOR UPDATE
+          """;
     };
   }
 
@@ -620,18 +620,7 @@ public final class SqlExecutionHistory {
           .setParameter(index++, row.isEncryptedMdc())
           .setParameter(index++, row.getMdcKeyId());
     }
-    try {
-      query.executeUpdate();
-    } catch (RuntimeException failure) {
-      if (codec == SqlDialectCodec.ORACLE) {
-        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-          if (cause instanceof SQLException error && error.getErrorCode() == 2291) {
-            throw new RatchetTransientStoreException("Job deleted during log append", failure);
-          }
-        }
-      }
-      throw failure;
-    }
+    query.executeUpdate();
   }
 
   public List<JobLogEntity> findLogsByJobId(UUID jobId, int limit, int offset) {
