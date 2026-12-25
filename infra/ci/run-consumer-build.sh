@@ -10,6 +10,12 @@ repository=$2
 consumers=$3
 shift 4
 
+# On GraalVM, compile with C2 in Maven's JVM. Under the Graal JIT, javac sometimes rejects the
+# manifest of a jar that is intact. native-image runs in its own process and is not affected.
+if java -XX:-UseJVMCICompiler -version > /dev/null 2>&1; then
+  export MAVEN_OPTS="${MAVEN_OPTS:-} -XX:-UseJVMCICompiler"
+fi
+
 status=0
 "$@" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
 if (( status == 0 )); then
