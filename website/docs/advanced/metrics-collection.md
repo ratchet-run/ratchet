@@ -80,6 +80,7 @@ The Micrometer adapter publishes the following meters:
 
 | Metric Name | Type | Tags | Description |
 |-------------|------|------|-------------|
+| `ratchet.logs.lost` | Counter | `reason` | Unsaved lines. The writer retries once per 250 ms tick. After two non-transient failures it tries each line separately. Reasons are `full` (line or text limit), `capture` (snapshot failed), `store` (transient failure for 60 seconds or a line failed on the third attempt), `missing` (job gone) and `shutdown` (unconfirmed at shutdown). |
 | `ratchet.jobs.started` | Counter | `type`, `priority` | Job execution attempts started |
 | `ratchet.batch.size` | Distribution summary | — | Children in each finished batch |
 | `ratchet.batch.succeeded` | Counter | — | Successful children in finished batches |

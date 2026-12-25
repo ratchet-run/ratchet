@@ -20,6 +20,7 @@ import com.mongodb.client.MongoCollection;
 import io.micronaut.context.annotation.Value;
 import jakarta.inject.Singleton;
 import org.bson.Document;
+import run.ratchet.api.JobContext;
 
 @Singleton
 public class MongoConsumerJobs {
@@ -37,5 +38,10 @@ public class MongoConsumerJobs {
           "Application document was not persisted before execution: " + id);
     records.updateOne(
         new Document("_id", id), new Document("$set", new Document("state", "executed")));
+  }
+
+  public void logAndFail() {
+    JobContext.current().logger().info("before failure");
+    throw new IllegalStateException("expected failure");
   }
 }

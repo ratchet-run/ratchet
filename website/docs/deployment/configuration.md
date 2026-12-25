@@ -91,6 +91,8 @@ public class OrdersRatchetEntityManagerProvider implements RatchetEntityManagerP
 | `node.heartbeatIntervalSeconds(10)` | `10` | Node heartbeat interval |
 | `node.orphanGraceSeconds(60)` | `60` | Grace period before reclaiming orphaned work; at least 3 times the heartbeat interval |
 | `maintenance.jobRetentionDays(90)` | `90` | Completed-job retention before archiving |
+| `maintenance.logSaveEnabled(boolean)` | `false` | Save default job logger lines |
+| `maintenance.logMinLevel(String)` | `INFO` | Lowest saved level |
 | `maintenance.logRetentionDays(30)` | `30` | Per-job log retention |
 | `payload.maxPayloadKb(100)` | `100` | UTF-8 serialized job payload cap in 1024-byte units, before encryption/store overhead |
 | `payload.maxResultBytes(65536)` | `65536` | Persisted result JSON cap; `0` disables truncation |

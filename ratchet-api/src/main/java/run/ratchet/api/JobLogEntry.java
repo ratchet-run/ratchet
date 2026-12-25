@@ -13,15 +13,18 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package run.ratchet.ri.core;
+package run.ratchet.api;
 
-import java.io.Serializable;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
-import run.ratchet.store.entity.JobLogEntity.LogLevel;
 
-/** Log entry produced during job execution. Carries the MDC snapshot for diagnostic context. */
-record JobLogLine(
-    UUID jobId, Instant timestamp, LogLevel level, String message, Map<String, Object> mdc)
-    implements Serializable {}
+/** One saved job log line with its plaintext diagnostic context. */
+@Incubating
+public record JobLogEntry(
+    UUID id,
+    UUID jobId,
+    Instant timestamp,
+    String level,
+    String message,
+    Map<String, Object> mdc) {}

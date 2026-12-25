@@ -72,7 +72,7 @@ You should see these scheduler tables plus `ratchet_schema_version`:
 | `scheduler_business_key_reservation` | Active business-key reservation guard |
 | `scheduler_job_tag` | Tags for categorization |
 | `scheduler_job_execution` | Per-attempt execution history |
-| `scheduler_job_log` | Optional per-job log entries if your application persists `JobLogLine` events |
+| `scheduler_job_log` | Optional per-job log entries when `ratchet.logs.save-enabled=true` |
 | `scheduler_batch` | Batch progress tracking |
 | `scheduler_batch_metrics` | Reserved for older workers |
 | `scheduler_job_archive` | Archived completed/failed jobs |

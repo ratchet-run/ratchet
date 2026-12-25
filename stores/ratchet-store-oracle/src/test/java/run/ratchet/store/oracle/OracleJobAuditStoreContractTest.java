@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
@@ -144,5 +145,10 @@ class OracleJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditCont
   @Override
   public void cleanupStore() {
     fixture.cleanupStore();
+  }
+
+  @Override
+  protected RawLog rawLog(UUID id) throws SQLException {
+    return readSqlLog(fixture.openConnection(), id);
   }
 }

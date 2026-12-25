@@ -34,7 +34,7 @@ No string-based implementation class names are loaded by Ratchet. This keeps the
 | `PollingStrategyProvider` | Adaptive RI polling strategy | Poll cadence, backoff, burst behavior, or an externally coordinated polling policy |
 | `JobInvocationResolver` | Bytecode analysis of lambdas and method references | How submitted callbacks become persisted target-method invocations |
 | `ResultPersistenceStrategy` | JSON result metadata with a size cap | Return-value serialization, truncation, redaction, or disabling result persistence |
-| `JobLoggerFactory` | JBoss Logging-backed per-job logger | Job-scoped structured logging and log event publishing |
+| `JobLoggerFactory` | JBoss Logging-backed per-job logger | Job-scoped logging and optional persistence |
 | `CircuitBreakerConfigProvider` | `RatchetOptions`-backed built-in breaker settings | Circuit breaker enablement and per-profile thresholds |
 | `ResilienceStrategy` | Built-in circuit breaker wrapper | Replace the built-in resilience layer entirely |
 | `SchedulerLifecycleHook` | No hooks by default | Startup/shutdown integration with external systems |

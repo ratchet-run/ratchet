@@ -115,7 +115,7 @@ The SQL schema creates these primary tables. MongoDB uses analogous collections 
 | `scheduler_job_queue` | Hot executable queue table for claim/poll state |
 | `scheduler_job_tag` | Tags for job categorization and querying |
 | `scheduler_job_execution` | Per-attempt execution history with timing and errors |
-| `scheduler_job_log` | Optional per-job log entries if your application persists `JobLogLine` events |
+| `scheduler_job_log` | Optional per-job log entries when `ratchet.logs.save-enabled=true` |
 | `scheduler_batch` | Batch progress tracking |
 | `scheduler_batch_metrics` | Reserved for older workers |
 | `scheduler_job_archive` | Archived completed/failed jobs |

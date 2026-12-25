@@ -183,7 +183,7 @@ final class JobMdcContext {
     MDC.remove(MDC_JOB_TYPE);
   }
 
-  private enum NoOpJobLogger implements JobLogger {
+  enum NoOpJobLogger implements JobLogger {
     INSTANCE;
 
     @Override

@@ -59,6 +59,7 @@ import run.ratchet.spi.ClassPolicy;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.ExecutionTuningProvider;
 import run.ratchet.spi.ExecutorProvider;
+import run.ratchet.spi.JobLoggerFactory;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.NodeTagAffinityProvider;
@@ -173,6 +174,7 @@ public class RatchetProducer {
       InternalEventPublisher eventPublisher,
       Instance<SignalStore> signalStore,
       SingletonLeaseService singletonLeaseService,
+      JobLoggerFactory jobLoggerFactory,
       ErrorSanitizer errorSanitizer,
       AfterCommitRegistrar afterCommitRegistrar,
       PreExecutionValidator validationFacade,
@@ -206,7 +208,8 @@ public class RatchetProducer {
             payloadSerializer,
             observabilityFacade,
             clock,
-            errorSanitizer),
+            errorSanitizer,
+            jobLoggerFactory),
         options.timeout().signalTimeoutLeaseTtlSeconds(),
         options.events().durable(),
         retryPolicy,
@@ -311,6 +314,7 @@ public class RatchetProducer {
       JobPayloadInvoker payloadInvoker,
       PayloadSerializer payloadSerializer,
       ExecutionObserver observabilityFacade,
+      JobLoggerFactory jobLoggerFactory,
       ErrorSanitizer errorSanitizer,
       Instance<JobQueryStore> queries,
       Instance<DefaultJobSchedulerService> scheduler,
@@ -330,7 +334,8 @@ public class RatchetProducer {
                     payloadSerializer,
                     observabilityFacade,
                     clock,
-                    errorSanitizer)
+                    errorSanitizer,
+                    jobLoggerFactory)
                 ::invokeOnFailureInJobContext,
             errorSanitizer,
             options.node().maxCrashRedeliveries(),

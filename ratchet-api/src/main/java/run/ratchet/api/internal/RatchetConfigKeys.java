@@ -299,6 +299,10 @@ public final class RatchetConfigKeys {
       longKey("ratchet.jobs.retention-days", "RATCHET_JOB_RETENTION_DAYS", 90L, 0L);
   public static final RatchetConfigKey<Integer> JOB_ARCHIVE_BATCH_SIZE =
       intKey("ratchet.jobs.archive-batch-size", "RATCHET_JOB_ARCHIVE_BATCH_SIZE", 1000, 1);
+  public static final RatchetConfigKey<Boolean> LOG_SAVE_ENABLED =
+      boolKey("ratchet.logs.save-enabled", "RATCHET_LOG_SAVE_ENABLED", false);
+  public static final RatchetConfigKey<String> LOG_MIN_LEVEL =
+      stringKey("ratchet.logs.min-level", "RATCHET_LOG_MIN_LEVEL", "INFO");
   public static final RatchetConfigKey<Boolean> LOG_PURGE_ENABLED =
       boolKey("ratchet.logs.purge-enabled", "RATCHET_LOG_PURGE_ENABLED", true);
   public static final RatchetConfigKey<String> LOG_PURGE_CRON =

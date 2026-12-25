@@ -16,6 +16,9 @@
 package run.ratchet.consumer.sql;
 
 import example.ratchet.ConsumerApplication;
+import java.sql.SQLException;
+import java.util.UUID;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
@@ -216,7 +219,12 @@ class SqlStoreContractTest {
   class Analytics extends AbstractJobAnalyticsStoreContract implements StoreFixture {}
 
   @Nested
-  class Audit extends AbstractJobAuditStoreContract implements StoreFixture {}
+  class Audit extends AbstractJobAuditStoreContract implements StoreFixture {
+    @Override
+    protected RawLog rawLog(UUID id) throws SQLException {
+      return readSqlLog(application.getBean(DataSource.class).getConnection(), id);
+    }
+  }
 
   @Nested
   class DualWrite extends AbstractDualWriteInvariantContract implements StoreFixture {}

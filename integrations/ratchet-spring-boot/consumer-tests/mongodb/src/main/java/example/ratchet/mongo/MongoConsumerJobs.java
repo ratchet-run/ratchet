@@ -19,6 +19,7 @@ import java.util.concurrent.CountDownLatch;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.stereotype.Component;
+import run.ratchet.api.JobContext;
 
 @Component
 public class MongoConsumerJobs {
@@ -49,5 +50,10 @@ public class MongoConsumerJobs {
       Thread.currentThread().interrupt();
       throw new IllegalStateException("Blocked consumer job was interrupted", failure);
     }
+  }
+
+  public void logAndFail() {
+    JobContext.current().logger().info("before failure");
+    throw new IllegalStateException("expected failure");
   }
 }

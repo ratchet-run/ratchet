@@ -15,107 +15,87 @@
  */
 package run.ratchet.ri.core;
 
-import java.time.Clock;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import org.jboss.logging.Logger;
-import org.jboss.logging.MDC;
-import run.ratchet.ri.core.internal.InternalEventPublisher;
 import run.ratchet.spi.JobLogger;
 import run.ratchet.store.entity.JobLogEntity.LogLevel;
 
-/**
- * Per-job {@link JobLogger} backed by JBoss Logging, with log lines published through {@link
- * InternalEventPublisher} for persistence. Each instance is bound to a single job ID.
- *
- * <p>Created by {@link DefaultJobLoggerFactory} and bound into {@code JobContext} by {@link
- * JobTask}.
- *
- * <p>The {@code isXxxEnabled()} methods return {@code true} when either the underlying logger level
- * is enabled or an {@link InternalEventPublisher} is present. A publisher means the line will be
- * persisted as a job log even when the backend logger would drop that level.
- */
+/** A per-job logger. Only Ratchet's factory supplies the optional buffer. */
 public class JBossLoggingJobLogger implements JobLogger {
-
   private static final Logger log = Logger.getLogger(JBossLoggingJobLogger.class);
-
   private final UUID jobId;
-  private final InternalEventPublisher eventPublisher;
-  private final Clock clock;
+  private final JobLogBuffer buffer;
+  private final boolean encrypted;
 
-  public JBossLoggingJobLogger(UUID jobId, InternalEventPublisher eventPublisher) {
-    this(jobId, eventPublisher, Clock.systemUTC());
+  public JBossLoggingJobLogger(UUID jobId) {
+    this(jobId, null, false);
   }
 
-  public JBossLoggingJobLogger(UUID jobId, InternalEventPublisher eventPublisher, Clock clock) {
+  JBossLoggingJobLogger(UUID jobId, JobLogBuffer buffer, boolean encrypted) {
     this.jobId = jobId;
-    this.eventPublisher = eventPublisher;
-    this.clock = Objects.requireNonNull(clock, "clock must not be null");
+    this.buffer = buffer;
+    this.encrypted = encrypted;
   }
 
-  @Override
-  public void info(String message) {
-    log.infof("[Job %s] %s", jobId, message);
-    publishLogLine(LogLevel.INFO, message);
+  private boolean saves(LogLevel level) {
+    return buffer != null && buffer.accepts(level);
   }
 
-  @Override
-  public void debug(String message) {
-    log.debugf("[Job %s] %s", jobId, message);
-    publishLogLine(LogLevel.DEBUG, message);
-  }
-
-  @Override
-  public void warn(String message) {
-    log.warnf("[Job %s] %s", jobId, message);
-    publishLogLine(LogLevel.WARN, message);
-  }
-
-  @Override
-  public void error(String message) {
-    log.errorf("[Job %s] %s", jobId, message);
-    publishLogLine(LogLevel.ERROR, message);
+  private void write(LogLevel level, String message) {
+    try {
+      log.logf(Logger.Level.valueOf(level.name()), "[Job %s] %s", jobId, message);
+    } catch (Throwable ignored) { // A logging backend cannot fail the job.
+    }
+    if (buffer != null) buffer.offer(jobId, level, String.valueOf(message), encrypted);
   }
 
   @Override
   public void trace(String message) {
-    log.tracef("[Job %s] %s", jobId, message);
-    publishLogLine(LogLevel.TRACE, message);
-  }
-
-  @Override
-  public boolean isInfoEnabled() {
-    return eventPublisher != null || log.isInfoEnabled();
-  }
-
-  @Override
-  public boolean isDebugEnabled() {
-    return eventPublisher != null || log.isDebugEnabled();
-  }
-
-  @Override
-  public boolean isWarnEnabled() {
-    return eventPublisher != null || log.isEnabled(Logger.Level.WARN);
-  }
-
-  @Override
-  public boolean isErrorEnabled() {
-    return eventPublisher != null || log.isEnabled(Logger.Level.ERROR);
+    write(LogLevel.TRACE, message);
   }
 
   @Override
   public boolean isTraceEnabled() {
-    return eventPublisher != null || log.isTraceEnabled();
+    return saves(LogLevel.TRACE) || log.isEnabled(Logger.Level.TRACE);
   }
 
-  private void publishLogLine(LogLevel level, String message) {
-    if (eventPublisher != null) {
-      @SuppressWarnings("unchecked")
-      Map<String, Object> mdcSnapshot =
-          MDC.getMap() == null ? new HashMap<>() : new HashMap<>(MDC.getMap());
-      eventPublisher.publish(new JobLogLine(jobId, clock.instant(), level, message, mdcSnapshot));
-    }
+  @Override
+  public void debug(String message) {
+    write(LogLevel.DEBUG, message);
+  }
+
+  @Override
+  public boolean isDebugEnabled() {
+    return saves(LogLevel.DEBUG) || log.isEnabled(Logger.Level.DEBUG);
+  }
+
+  @Override
+  public void info(String message) {
+    write(LogLevel.INFO, message);
+  }
+
+  @Override
+  public boolean isInfoEnabled() {
+    return saves(LogLevel.INFO) || log.isEnabled(Logger.Level.INFO);
+  }
+
+  @Override
+  public void warn(String message) {
+    write(LogLevel.WARN, message);
+  }
+
+  @Override
+  public boolean isWarnEnabled() {
+    return saves(LogLevel.WARN) || log.isEnabled(Logger.Level.WARN);
+  }
+
+  @Override
+  public void error(String message) {
+    write(LogLevel.ERROR, message);
+  }
+
+  @Override
+  public boolean isErrorEnabled() {
+    return saves(LogLevel.ERROR) || log.isEnabled(Logger.Level.ERROR);
   }
 }

@@ -27,6 +27,8 @@ import run.ratchet.api.SignalDecision;
  */
 @Incubating
 public interface MetricsCollector {
+  /** Counts unsaved job log lines by reason. */
+  default void jobLogsLost(String reason, int count) {}
 
   /** Called when a job starts execution. */
   void jobStarted(UUID jobId, JobType type, JobPriority priority);

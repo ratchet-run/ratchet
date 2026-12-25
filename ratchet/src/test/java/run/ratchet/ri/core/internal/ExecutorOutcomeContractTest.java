@@ -286,7 +286,7 @@ public class ExecutorOutcomeContractTest {
                 retries,
                 resilience,
                 sanitizer,
-                new DefaultJobLoggerFactory(publisher, clock),
+                new DefaultJobLoggerFactory(clock),
                 results,
                 null,
                 serializer,

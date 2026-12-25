@@ -18,6 +18,7 @@ package run.ratchet.store.sqlserver;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -110,5 +111,10 @@ class SqlserverJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditC
   @Override
   public void cleanupStore() {
     fixture.cleanupStore();
+  }
+
+  @Override
+  protected RawLog rawLog(UUID id) throws SQLException {
+    return readSqlLog(fixture.openConnection(), id);
   }
 }

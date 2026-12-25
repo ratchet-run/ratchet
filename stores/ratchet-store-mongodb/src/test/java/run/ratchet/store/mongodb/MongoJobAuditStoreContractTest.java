@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.mongodb;
 
+import java.util.UUID;
+import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
@@ -48,5 +50,12 @@ class MongoJobAuditStoreContractTest extends AbstractJobAuditStoreContract {
   @Override
   public void cleanupStore() {
     fixture.cleanupStore();
+  }
+
+  @Override
+  protected RawLog rawLog(UUID id) {
+    var row =
+        fixture.database().getCollection("scheduler_job_log").find(new Document("_id", id)).first();
+    return new RawLog(row.getString("message"), String.valueOf(row.get("mdc")));
   }
 }

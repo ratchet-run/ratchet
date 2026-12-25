@@ -22,6 +22,7 @@ import example.ratchet.mongo.MongoConsumerProperties;
 import io.micronaut.context.ApplicationContext;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -218,7 +219,19 @@ class MongoStoreContractTest {
   }
 
   @Nested
-  class Audit extends AbstractJobAuditStoreContract implements StoreFixture {}
+  class Audit extends AbstractJobAuditStoreContract implements StoreFixture {
+    @Override
+    protected RawLog rawLog(UUID id) {
+      var row =
+          application
+              .getBean(MongoClient.class)
+              .getDatabase("ratchet_store_contract")
+              .getCollection("scheduler_job_log")
+              .find(new Document("_id", id))
+              .first();
+      return new RawLog(row.getString("message"), String.valueOf(row.get("mdc")));
+    }
+  }
 
   @Nested
   class DualWrite extends AbstractDualWriteInvariantContract implements StoreFixture {}

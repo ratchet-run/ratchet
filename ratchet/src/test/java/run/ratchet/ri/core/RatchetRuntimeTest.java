@@ -24,7 +24,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -42,6 +44,9 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.ri.core.internal.*;
 import run.ratchet.ri.core.internal.JobStateFlusher;
 import run.ratchet.spi.*;
+import run.ratchet.spi.JobLoggerContext;
+import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobBatchStatusStore;
 import run.ratchet.store.spi.JobBulkStore;
 import run.ratchet.store.spi.NodeStore;
@@ -732,6 +737,90 @@ class RatchetRuntimeTest {
       runtime.onShutdown();
     }
     verify(relay).stop();
+  }
+
+  @Test
+  void savesLinesFromDrainingJobsBeforeStoppingRelay() throws Exception {
+    checkDrainingWorker(Duration.ofSeconds(3));
+  }
+
+  @Test
+  void workerPastDeadlineLosesLineBeforeCoordinatorReturns() throws Exception {
+    checkDrainingWorker(Duration.ZERO);
+  }
+
+  private void checkDrainingWorker(Duration timeout) throws Exception {
+    ExecutorProvider executors = mock(ExecutorProvider.class);
+    when(executors.getScheduledExecutor()).thenReturn(mock(ScheduledExecutorService.class));
+    CancelRequestRelay relay = mock(CancelRequestRelay.class);
+    JobExecutionCoordinator coordinator = mock(JobExecutionCoordinator.class);
+    RatchetRuntime runtime =
+        new RatchetRuntime(
+            mock(Poller.class),
+            mock(RecurringScheduler.class),
+            mock(OrphanRecoveryTimer.class),
+            mock(BatchRecoveryTimer.class),
+            relay,
+            mock(JobStateFlusher.class),
+            mock(DeadLetterService.class),
+            null,
+            mock(JobArchivingService.class),
+            mock(LogPurgeTimer.class),
+            mock(PollerWakeupListener.class),
+            executors,
+            () -> "node-1",
+            mock(NodeLiveness.class),
+            mock(DrainController.class),
+            RatchetOptions.builder().maintenance(m -> m.logSaveEnabled(true)).build(),
+            coordinator,
+            mock(ClusterCoordinator.class),
+            List::of,
+            hook -> {},
+            () -> {});
+    var releases = new ScheduledThreadPoolExecutor(1);
+    when(executors.getReleaseExecutor()).thenReturn(releases);
+    var factory = new DefaultJobLoggerFactory(Clock.systemUTC());
+    var store = mock(JobAuditStore.class);
+    when(store.appendLogs(anyList())).thenReturn(1);
+    var metrics = mock(MetricsCollector.class);
+    runtime.configureLogs(factory, store, new BatchCompletionTransaction(), metrics);
+    runtime.setShutdownTimeout(timeout);
+    var context = new JobLoggerContext(UUID.randomUUID(), null, null, "node", null, null, false);
+    var ready = new CountDownLatch(1);
+    var signal = new CountDownLatch(1);
+    var worker =
+        new FutureTask<Void>(
+            () -> {
+              var logger = factory.create(context);
+              ready.countDown();
+              signal.await();
+              logger.info("last");
+              return null;
+            });
+    doAnswer(
+            call -> {
+              signal.countDown();
+              worker.get(3, TimeUnit.SECONDS);
+              if (timeout.isZero()) verify(metrics).jobLogsLost("shutdown", 1);
+              return null;
+            })
+        .when(coordinator)
+        .shutdown(any());
+    try {
+      runtime.start();
+      new Thread(worker).start();
+      assertTrue(ready.await(3, TimeUnit.SECONDS));
+      runtime.onShutdown();
+      worker.get(3, TimeUnit.SECONDS);
+      var order = inOrder(coordinator, store, relay);
+      order.verify(coordinator).shutdown(any());
+      if (timeout.isZero()) verify(store, never()).appendLogs(anyList());
+      else order.verify(store).appendLogs(argThat(rows -> rows.get(0).getMessage().equals("last")));
+      order.verify(relay).stop();
+    } finally {
+      worker.cancel(true);
+      releases.shutdownNow();
+    }
   }
 
   @Test

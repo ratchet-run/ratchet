@@ -101,6 +101,7 @@ import run.ratchet.api.exception.SignalTimeoutException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
 import run.ratchet.api.internal.ExecutorProviderClosedException;
 import run.ratchet.ri.cdi.DefaultRetryPolicy;
+import run.ratchet.ri.core.JBossLoggingJobLogger;
 import run.ratchet.ri.core.SingletonLease;
 import run.ratchet.ri.core.internal.PostExecutionHandler.TerminalTimeoutTransition;
 import run.ratchet.ri.payload.JobPayloadFactory;
@@ -1829,7 +1830,8 @@ class JobTimeoutHandlerTest {
             payloadSerializer,
             observabilityFacade,
             clock,
-            new DefaultErrorSanitizer()),
+            new DefaultErrorSanitizer(),
+            ctx -> new JBossLoggingJobLogger(ctx.jobId())),
         120);
   }
 

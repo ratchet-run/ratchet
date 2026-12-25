@@ -24,6 +24,7 @@ import run.ratchet.api.BatchPartition;
 import run.ratchet.api.ExecutionHistorySummary;
 import run.ratchet.api.JobDetail;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.JobLogEntry;
 import run.ratchet.api.JobPage;
 import run.ratchet.api.JobQueryService;
 import run.ratchet.api.JobSummary;
@@ -57,6 +58,11 @@ public class StubJobQueryService implements JobQueryService {
 
   @Override
   public Optional<JobDetail> getJobDetail(UUID jobId) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public JobPage<JobLogEntry> getJobLogs(UUID jobId, int limit, int offset) {
     throw new UnsupportedOperationException();
   }
 

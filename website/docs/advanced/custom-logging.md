@@ -6,7 +6,7 @@ description: Custom job-scoped logging with the JobLogger SPI
 
 # Custom Logging
 
-Ratchet provides a `JobLogger` SPI for job-scoped logging. The reference implementation creates a per-execution `JBossLoggingJobLogger` through `DefaultJobLoggerFactory`, so `JobContext.logger()` writes to the runtime logging backend by default and publishes `JobLogLine` events for applications that want to persist or stream them.
+Ratchet provides a `JobLogger` SPI for job-scoped logging. The reference implementation creates a per-execution `JBossLoggingJobLogger` through `DefaultJobLoggerFactory`, so `JobContext.logger()` writes to the runtime logging backend by default.
 
 ## JobLogger SPI
 
@@ -37,67 +37,9 @@ public interface JobLogger {
 
 Each job execution receives its own `JobLogger` instance, bound to that job's ID. This isolates log output: messages from concurrent jobs do not interleave or lose context.
 
-## Reference pattern: JBoss Logging implementation
+## Default logger
 
-The default `JBossLoggingJobLogger` bridges job logs to JBoss Logging (which auto-detects the runtime backend: JBoss LogManager, SLF4J, Log4j 2, or JDK JUL) and publishes each log line as an internal `JobLogLine` event. The event is delivered to programmatic listeners and CDI observers; database persistence is not automatic unless your application observes the event and calls `JobAuditStore.appendLog(...)` or installs an equivalent integration.
-
-```java
-public class JBossLoggingJobLogger implements JobLogger {
-
-    private final UUID jobId;
-    private final InternalEventPublisher eventPublisher;
-
-    public JBossLoggingJobLogger(UUID jobId, InternalEventPublisher eventPublisher) {
-        this.jobId = jobId;
-        this.eventPublisher = eventPublisher;
-    }
-
-    @Override
-    public void info(String message) {
-        log.infof("[Job %s] %s", jobId, message);
-        publishLogLine(LogLevel.INFO, message);
-    }
-
-    @Override
-    public void debug(String message) {
-        log.debugf("[Job %s] %s", jobId, message);
-        publishLogLine(LogLevel.DEBUG, message);
-    }
-
-    @Override
-    public void warn(String message) {
-        log.warnf("[Job %s] %s", jobId, message);
-        publishLogLine(LogLevel.WARN, message);
-    }
-
-    @Override
-    public void error(String message) {
-        log.errorf("[Job %s] %s", jobId, message);
-        publishLogLine(LogLevel.ERROR, message);
-    }
-
-    @Override
-    public void trace(String message) {
-        log.tracef("[Job %s] %s", jobId, message);
-        publishLogLine(LogLevel.TRACE, message);
-    }
-
-    private void publishLogLine(LogLevel level, String message) {
-        if (eventPublisher != null) {
-            Map<String, Object> mdcSnapshot = MDC.getMap() == null
-                ? new HashMap<>()
-                : new HashMap<>(MDC.getMap());
-            eventPublisher.publish(
-                new JobLogLine(jobId, Instant.now(), level, message, mdcSnapshot));
-        }
-    }
-}
-```
-
-If you wire a logger like this, the dual routing means:
-
-1. **Backend log output**: Log messages appear in the container's standard log output (console, log files), prefixed with `[Job <id>]`. The actual backend depends on what JBoss Logging detects at startup: JBoss LogManager on WildFly, Logback when `ch.qos.logback.classic.Logger` is on the classpath, Log4j 2 when its API is present, and JDK `java.util.logging` as the final fallback.
-2. **Event publishing**: Log lines are published as `JobLogLine` events through the `InternalEventPublisher`, which delivers them to registered programmatic listeners and CDI observers. Persist them to `JobAuditStore` only if your application wants database-backed job traces.
+The default logger sends each line to JBoss Logging with the job ID. You can also [save lines](#log-persistence) independently of the backend's log level.
 
 ### Level mapping
 
@@ -271,62 +213,6 @@ public class JsonJobLogger implements JobLogger {
 }
 ```
 
-### Database-only logger
-
-If you only need log persistence without console output:
-
-```java
-import run.ratchet.spi.JobLogger;
-import run.ratchet.store.spi.JobAuditStore;
-import run.ratchet.store.entity.JobLogEntity;
-import run.ratchet.store.entity.JobLogEntity.LogLevel;
-import java.time.Instant;
-import java.util.UUID;
-
-public class SilentJobLogger implements JobLogger {
-
-    private final UUID jobId;
-    private final JobAuditStore auditStore;
-
-    public SilentJobLogger(UUID jobId, JobAuditStore auditStore) {
-        this.jobId = jobId;
-        this.auditStore = auditStore;
-    }
-
-    @Override
-    public void info(String message) {
-        persist(LogLevel.INFO, message);
-    }
-
-    @Override
-    public void debug(String message) {
-        persist(LogLevel.DEBUG, message);
-    }
-
-    @Override
-    public void warn(String message) {
-        persist(LogLevel.WARN, message);
-    }
-
-    @Override
-    public void error(String message) {
-        persist(LogLevel.ERROR, message);
-    }
-
-    @Override
-    public void trace(String message) {
-        persist(LogLevel.TRACE, message);
-    }
-
-    private void persist(LogLevel level, String message) {
-        if (auditStore != null) {
-            auditStore.appendLog(
-                new JobLogEntity(jobId, Instant.now(), level, message));
-        }
-    }
-}
-```
-
 ## Wiring a custom JobLogger
 
 The `JobLogger` is not a global CDI bean. Each job execution gets its own instance from `JobLoggerFactory`. To plug in a custom logger, provide an `@Alternative @Priority(APPLICATION)` implementation of `JobLoggerFactory` that creates your logger for each `JobLoggerContext`.
@@ -370,18 +256,23 @@ A worked example showing the SLF4J + Logback + JBoss Logging triangle is in [`ex
 
 ## Log persistence
 
-If your application observes `JobLogLine` events and persists them through the `JobAuditStore` SPI, you get a queryable `scheduler_job_log` table or collection:
+Set `ratchet.logs.save-enabled=true` to save lines from the default job logger in `scheduler_job_log`. Saving is off by default. Set `ratchet.logs.min-level` to the lowest level to keep. In increasing order the choices are TRACE, DEBUG, INFO, WARN and ERROR. The default saves INFO, WARN and ERROR. An unknown level prevents startup.
 
-```sql
--- Find recent error logs for a specific job
-SELECT level, message, ts
-FROM scheduler_job_log
-WHERE job_id = '01902c4e-c4f3-7b8a-9d3e-fedcba987654'
-  AND level = 'ERROR'
-ORDER BY ts DESC;
-```
+A custom `JobLoggerFactory` handles its own storage, even if it constructs a `JBossLoggingJobLogger`. A store without `JobAuditStore` disables saving and Ratchet reports this at startup.
 
-When log persistence is wired, the `LogPurgeTimer` in the RI cleans up old log entries based on the configured retention period, preventing unbounded log table growth.
+The writer runs every 250 ms. It saves up to ten groups of 100 lines per run and stops after a partial group. Each group has its own transaction. Lines can arrive after the job finishes and survive a job rollback.
+
+A failed group stays at the front of the buffer. The writer retries it once per tick for up to 60 seconds after a transient store failure. After two non-transient failures, the writer tries each line separately on the third attempt. This lets it save the other lines when one line is bad. The shutdown deadline still applies.
+
+Ratchet limits each saved message and its serialized diagnostic context to 16,384 UTF-16 code units each. It shortens long messages without splitting a surrogate pair and includes ` [truncated]` in the limit. If the context is too large, Ratchet keeps the message and replaces the context with `{"ratchet.context":"omitted: too large"}`. Ratchet replaces U+0000 with U+FFFD in messages, context keys and values.
+
+Each node holds up to 4,096 lines and 4,194,304 characters of message and serialized context combined. A full buffer drops new lines. A crash can lose the last lines. Shutdown accepts lines while workers drain and uses the remaining shutdown time to save them. Each node warns in the server log at most once a minute. Check `ratchet.logs.lost` for the full count.
+
+Messages and diagnostic context can contain sensitive data. When `maskPayloads` is on, `getJobLogs` masks sensitive fields in the diagnostic context (MDC), including nested fields. Messages are free text and are never masked. Avoid secrets even when encryption is on. For globally encrypted jobs and jobs that opt in individually, Ratchet encrypts each field separately at rest and binds it to the job ID and log ID. Check both key IDs before retiring a key. The buffer, backend output and authorized query results can contain plaintext.
+
+Call `JobQueryService.getJobLogs(jobId, limit, offset)` to read lines in timestamp and log ID order. A denied read or missing audit store returns an empty page. Follow `hasMore()` to read subsequent pages.
+
+The purge schedule uses `ratchet.logs.retention-days` (30 by default). Archiving or deleting a job removes its lines. Keeping logs longer than jobs has no effect.
 
 ## Best practices
 
@@ -390,8 +281,6 @@ When log persistence is wired, the `LogPurgeTimer` in the RI cleans up old log e
 **Keep messages concise.** If you persist log lines, they end up in the database. Avoid logging large objects, stack traces, or binary data through the `JobLogger`. For exceptions, log the message and type rather than the full stack trace.
 
 **Include identifiers in messages.** Since each `JobLogger` is already bound to a job ID, include any additional correlation IDs (order ID, customer ID, batch item index) in the message text to aid debugging.
-
-**Leverage the event system carefully.** If your logger publishes through `InternalEventPublisher`, that dispatch is synchronous. If your custom logger does expensive work (network calls, file I/O), consider queuing log entries and flushing asynchronously to avoid blocking job execution.
 
 **Configure logger levels per category.** Ratchet's framework loggers use the fully-qualified class name as the logger category (e.g. `run.ratchet.ri.core.internal.JobTask`). Configure levels through your backend of choice. Examples:
 

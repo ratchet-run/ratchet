@@ -114,7 +114,8 @@ class RetryBufferManagerTest {
                 serializer,
                 observer,
                 Clock.systemUTC(),
-                new DefaultErrorSanitizer()));
+                new DefaultErrorSanitizer(),
+                ctx -> new JBossLoggingJobLogger(ctx.jobId())));
   }
 
   private void fillToHardCap() {

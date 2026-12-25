@@ -29,6 +29,9 @@ import java.util.HashMap;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.mongodb.MongoDBContainer;
+import run.ratchet.api.JobQueryService;
+import run.ratchet.api.JobSchedulerService;
+import run.ratchet.api.JobStatus;
 import run.ratchet.consumer.mongodb.MongoDatabase;
 
 class MongoConsumerTest {
@@ -56,6 +59,37 @@ class MongoConsumerTest {
                       .isGreaterThanOrEqualTo(1);
                 });
         assertThat(handle.id()).isNotNull();
+      }
+    }
+  }
+
+  @Test
+  void savesFailedJobLogs() {
+    try (var database = MongoDatabase.create()) {
+      database.start();
+      try (var context = application(database, "ratchet.logs.save-enabled=true")) {
+        var jobs = context.getBean(MongoConsumerJobs.class);
+        var queries = context.getBean(JobQueryService.class);
+        var id =
+            context
+                .getBean(JobSchedulerService.class)
+                .enqueue(jobs::logAndFail)
+                .withMaxRetries(0)
+                .submit()
+                .id();
+        await()
+            .atMost(Duration.ofSeconds(30))
+            .untilAsserted(
+                () ->
+                    assertThat(queries.getJobDetail(id).orElseThrow().summary().status())
+                        .isEqualTo(JobStatus.FAILED));
+        await()
+            .atMost(Duration.ofSeconds(10))
+            .untilAsserted(
+                () ->
+                    assertThat(queries.getJobLogs(id, 10, 0).items())
+                        .singleElement()
+                        .satisfies(line -> assertThat(line.message()).isEqualTo("before failure")));
       }
     }
   }

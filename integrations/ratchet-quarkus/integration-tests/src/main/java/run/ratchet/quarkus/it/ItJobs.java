@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jboss.logging.Logger;
+import run.ratchet.api.JobContext;
 import run.ratchet.api.Recurring;
 
 /**
@@ -112,5 +113,10 @@ public class ItJobs {
 
   public boolean hasRecurringExecuted() {
     return recurringExecuted.get();
+  }
+
+  public void logAndFail() {
+    JobContext.current().logger().info("before failure");
+    throw new IllegalStateException("expected failure");
   }
 }

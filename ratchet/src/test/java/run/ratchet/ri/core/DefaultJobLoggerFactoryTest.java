@@ -15,44 +15,53 @@
  */
 package run.ratchet.ri.core;
 
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
-import java.util.Map;
-import java.util.UUID;
+import java.time.Clock;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-import run.ratchet.api.JobPriority;
-import run.ratchet.api.JobType;
-import run.ratchet.ri.core.internal.InternalEventPublisher;
-import run.ratchet.spi.JobLoggerContext;
+import run.ratchet.api.RatchetOptions;
+import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.spi.JobAuditStore;
 
-@ExtendWith(MockitoExtension.class)
 class DefaultJobLoggerFactoryTest {
-
-  @Mock private InternalEventPublisher eventPublisher;
-
   @Test
-  void create_fromInjectedFactoryCreatesJbossLogger() {
-    DefaultJobLoggerFactory factory = new DefaultJobLoggerFactory(eventPublisher);
-
-    assertInstanceOf(JBossLoggingJobLogger.class, factory.create(context()));
+  void subclassOwnsItsStorage() {
+    var factory = new DefaultJobLoggerFactory(Clock.systemUTC()) {};
+    assertNull(
+        factory.configure(
+            RatchetOptions.builder().maintenance(m -> m.logSaveEnabled(true)).build().maintenance(),
+            mock(JobAuditStore.class),
+            new BatchCompletionTransaction(),
+            mock(MetricsCollector.class)));
   }
 
   @Test
-  void create_fromNoArgFactoryFailsClearly() {
-    DefaultJobLoggerFactory factory = new DefaultJobLoggerFactory();
-
-    IllegalStateException thrown =
-        assertThrows(IllegalStateException.class, () -> factory.create(context()));
-    assertTrue(thrown.getMessage().contains("InternalEventPublisher"));
+  void disabledByDefaultOrMissingStore() {
+    var factory = new DefaultJobLoggerFactory(Clock.systemUTC());
+    var defaults = RatchetOptions.builder().build().maintenance();
+    assertFalse(defaults.logSaveEnabled());
+    assertEquals("INFO", defaults.logMinLevel());
+    assertNull(
+        factory.configure(
+            defaults,
+            mock(JobAuditStore.class),
+            new BatchCompletionTransaction(),
+            mock(MetricsCollector.class)));
+    assertNull(
+        factory.configure(
+            RatchetOptions.builder().maintenance(m -> m.logSaveEnabled(true)).build().maintenance(),
+            null,
+            new BatchCompletionTransaction(),
+            mock(MetricsCollector.class)));
   }
 
-  private static JobLoggerContext context() {
-    return new JobLoggerContext(
-        UUID.randomUUID(), JobType.SINGLE, JobPriority.NORMAL, "node-1", "alice", Map.of());
+  @Test
+  void rejectsUnknownLevel() {
+    var error =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> RatchetOptions.builder().maintenance(m -> m.logMinLevel("LOUD")).build());
+    assertTrue(error.getMessage().contains("ratchet.logs.min-level"));
   }
 }

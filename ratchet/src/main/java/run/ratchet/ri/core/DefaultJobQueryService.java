@@ -33,6 +33,7 @@ import run.ratchet.api.BatchPartition;
 import run.ratchet.api.ExecutionHistorySummary;
 import run.ratchet.api.JobDetail;
 import run.ratchet.api.JobFilter;
+import run.ratchet.api.JobLogEntry;
 import run.ratchet.api.JobPage;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobProgress;
@@ -56,6 +57,7 @@ import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.MaskingContext;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.spi.ProtectedSurface;
+import run.ratchet.store.converter.JsonMapColumns;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
@@ -454,20 +456,8 @@ public class DefaultJobQueryService implements JobQueryService {
 
   @Override
   public JobPage<ExecutionHistorySummary> getExecutionHistory(UUID jobId, int limit, int offset) {
-    validatePageRequest(limit, offset);
-    if (authPolicy != null) {
-      try {
-        authPolicy.checkRead(jobId, currentPrincipal());
-      } catch (JobAuthorizationException ex) {
-        // Empty-on-denial — same contract as getJobDetail. Returning an exception would leak
-        // existence; an empty page is indistinguishable from a job with no execution history.
-        return new JobPage<>(List.of(), 0L, limit, offset, false, null);
-      }
-    }
-    if (executionStore == null) {
-      // No JobAuditStore capability: execution history is not recorded.
+    if (!canReadAudit(jobId, limit, offset))
       return new JobPage<>(List.of(), 0L, limit, offset, false, null);
-    }
     List<ExecutionHistorySummary> items =
         executionStore.findExecutionsByJobId(jobId, limit, offset).stream()
             .map(JobEntityMapper::toExecutionSummary)
@@ -475,6 +465,44 @@ public class DefaultJobQueryService implements JobQueryService {
     long total = executionStore.countExecutionAttempts(jobId);
     boolean hasMore = (long) offset + items.size() < total;
     return new JobPage<>(items, total, limit, offset, hasMore, null);
+  }
+
+  private boolean canReadAudit(UUID jobId, int limit, int offset) {
+    validatePageRequest(limit, offset);
+    try {
+      if (authPolicy != null) authPolicy.checkRead(jobId, currentPrincipal());
+    } catch (JobAuthorizationException denied) {
+      return false;
+    }
+    return executionStore != null;
+  }
+
+  private static Map<String, Object> maskedLogContext(String json, MaskingContext context) {
+    String masked = PayloadMasker.maskPayload(json, context);
+    if ("***REDACTED***".equals(masked)) return Map.of("ratchet.context", masked);
+    return JsonMapColumns.freezeObjectMap(JsonMapColumns.readObjectMap(masked));
+  }
+
+  @Override
+  public JobPage<JobLogEntry> getJobLogs(UUID jobId, int limit, int offset) {
+    if (!canReadAudit(jobId, limit, offset))
+      return new JobPage<>(List.of(), 0L, limit, offset, false, null);
+    MaskingContext context = maskPayloads ? maskingContext(jobId) : null;
+    var rows = executionStore.findLogsByJobId(jobId, limit + 1, offset);
+    var items =
+        rows.stream()
+            .limit(limit)
+            .map(
+                row ->
+                    new JobLogEntry(
+                        row.getId(),
+                        row.getJobId(),
+                        row.getTs(),
+                        row.getLevel().name(),
+                        row.getMessage(),
+                        maskPayloads ? maskedLogContext(row.getMdcJson(), context) : row.getMdc()))
+            .toList();
+    return new JobPage<>(items, -1L, limit, offset, rows.size() > limit, null);
   }
 
   @Override

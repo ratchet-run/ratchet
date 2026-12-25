@@ -27,13 +27,19 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.testcontainers.mongodb.MongoDBContainer;
 import run.ratchet.api.JobHandle;
+import run.ratchet.api.JobQueryService;
+import run.ratchet.api.JobSchedulerService;
+import run.ratchet.api.JobStatus;
 import run.ratchet.consumer.mongodb.MongoDatabase;
+import run.ratchet.ri.core.RatchetRuntime;
 
 class MongoConsumerTest {
 
@@ -63,6 +69,50 @@ class MongoConsumerTest {
                       .isGreaterThanOrEqualTo(1);
                 });
         assertThat(handle.id()).isNotNull();
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void failedJobLogsFollowSaveSetting(boolean enabled) {
+    try (var database = MongoDatabase.create()) {
+      database.start();
+      try (var context = application(database, "ratchet.logs.save-enabled=" + enabled)) {
+        var jobs = context.getBean(MongoConsumerJobs.class);
+        var queries = context.getBean(JobQueryService.class);
+        var id =
+            context
+                .getBean(JobSchedulerService.class)
+                .enqueue(jobs::logAndFail)
+                .withMaxRetries(0)
+                .submit()
+                .id();
+        await()
+            .atMost(Duration.ofSeconds(30))
+            .untilAsserted(
+                () ->
+                    assertThat(queries.getJobDetail(id).orElseThrow().summary().status())
+                        .isEqualTo(JobStatus.FAILED));
+        if (!enabled) {
+          context.getBean(RatchetRuntime.class).close();
+          assertThat(queries.getJobLogs(id, 10, 0).items()).isEmpty();
+          assertThat(
+                  context
+                      .getBean(MongoTemplate.class)
+                      .getDb()
+                      .getCollection("scheduler_job_log")
+                      .countDocuments())
+              .isZero();
+          return;
+        }
+        await()
+            .atMost(Duration.ofSeconds(10))
+            .untilAsserted(
+                () ->
+                    assertThat(queries.getJobLogs(id, 10, 0).items())
+                        .singleElement()
+                        .satisfies(line -> assertThat(line.message()).isEqualTo("before failure")));
       }
     }
   }

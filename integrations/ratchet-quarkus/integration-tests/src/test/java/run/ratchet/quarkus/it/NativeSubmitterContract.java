@@ -20,11 +20,26 @@ import static org.hamcrest.Matchers.is;
 
 import java.time.Duration;
 import org.awaitility.Awaitility;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** Runs against both native flavors and the JVM smoke application. */
 abstract class NativeSubmitterContract {
+  @Test
+  void savesFailedJobLogs() {
+    String id = given().post("/jobs/log-and-fail").then().statusCode(200).extract().asString();
+    Awaitility.await()
+        .atMost(Duration.ofSeconds(30))
+        .untilAsserted(
+            () ->
+                given()
+                    .get("/jobs/failed-log/" + id)
+                    .then()
+                    .statusCode(200)
+                    .body(is("before failure")));
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {
