@@ -38,6 +38,9 @@ public interface JobBulkStore {
    * reservations before the idempotency keys and job rows, as create does. Otherwise a bulk insert
    * and a create that share both keys can deadlock.
    *
+   * <p>As with {@link JobCrudStore#create}, each id must differ from the id of every other job and
+   * every recurring master.
+   *
    * <p>Create recurring masters through {@link RecurringJobStore#createRecurring}. If the list
    * contains a recurring master, this method rejects the whole list before changing the supplied
    * jobs, writing job data, or reserving keys.

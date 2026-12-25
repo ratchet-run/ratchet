@@ -42,6 +42,9 @@ public interface JobCrudStore {
    * at the precision the store retains. Stores may assign their own creation time even when the
    * input entity supplies one.
    *
+   * <p>The job's id must differ from the id of every other job and every recurring master, because
+   * both use it to own their tags. The store does not check this.
+   *
    * <p>Create recurring masters through {@link RecurringJobStore#createRecurring}. A recurring
    * master passed to this method is rejected before writing job data or reserving either key.
    *

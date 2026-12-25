@@ -284,6 +284,9 @@ public interface RecurringJobStore {
    * Inserts a new recurring definition row with its tags and returns its id. The definition and the
    * tags become visible together. Transaction attribute: {@code REQUIRED}.
    *
+   * <p>The definition's id must differ from the id of every job and every other recurring master,
+   * because both use it to own their tags. The store does not check this.
+   *
    * @param definition the definition to store; never {@code null}
    * @param tags the tags of the master, empty for none; duplicates collapse; never {@code null}
    */
