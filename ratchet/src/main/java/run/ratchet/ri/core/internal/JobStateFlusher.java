@@ -28,6 +28,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 import run.ratchet.api.RatchetOptions;
+import run.ratchet.api.exception.AttemptSupersededException;
 
 /** Event-driven, bounded state persistence; idle nodes schedule no work. */
 @ApplicationScoped
@@ -227,7 +228,10 @@ public class JobStateFlusher {
       if (!dirty.remove(writer, entry.getValue())) continue;
       count++;
       try {
-        writer.flush();
+        if (bounded) writer.flush();
+        else writer.flushForShutdown();
+      } catch (AttemptSupersededException rejected) {
+        // The claim no longer owns this state.
       } catch (Throwable failure) {
         log.warnf(failure, "State flush failed for job %s", writer.jobId());
       } finally {

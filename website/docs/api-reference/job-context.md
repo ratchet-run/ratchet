@@ -430,10 +430,13 @@ so inside a nested savepoint scope Ratchet cannot register the commit callback, 
 `checkpoint()` throws `IllegalStateException`.
 
 `ratchet.execution.checkpoint-flush-interval-ms` defaults to `1000` milliseconds.
-Ratchet also tries to flush before the attempt ends. On a hard timeout, the watchdog saves the last
-committed checkpoint before it retries or fails the job. A transaction that commits
-after the interrupt can still lose its checkpoint. A cooperative stop usually keeps the last committed
-value. Make repeated work safe in either case.
+Before writing the outcome, the worker retries a transient store failure up to twice
+for each buffered checkpoint and progress report. An interrupted worker or the watchdog
+tries once without waiting. Shutdown tries only the checkpoint.
+Canceled and superseded attempts skip the final save. Ratchet ignores writes rejected by
+the claim fence and warns about other final save failures without changing the outcome.
+A transaction that commits after the interrupt can still lose its checkpoint.
+A cooperative stop usually keeps the last committed value. Make repeated work safe in either case.
 
 Values must fit within 1 MiB, including JSON framing. Store keys and positions, rather
 than page contents. Ratchet encrypts checkpoints at rest when payload encryption is on.

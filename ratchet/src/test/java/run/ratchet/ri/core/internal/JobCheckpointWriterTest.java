@@ -91,6 +91,42 @@ class JobCheckpointWriterTest {
   }
 
   @Test
+  void lostCreateReplyRecognizesVersionZero() {
+    registered();
+    writer.write("pending");
+    commits.get(0).run();
+    String namespace = JobCheckpointWriter.NAMESPACE;
+    when(store.initState(id, namespace, "pending", 7L))
+        .thenThrow(new IllegalStateException("lost"));
+    assertThrows(IllegalStateException.class, writer::flush);
+    when(store.getState(id, namespace)).thenReturn(Optional.of(new VersionedState("pending", 0)));
+    writer.flush();
+    assertFalse(writer.hasUnflushed());
+    verify(store, never()).updateState(any(), anyString(), anyString(), anyInt(), anyLong());
+  }
+
+  @Test
+  void lostUpdateReplyRecognizesCommittedValueWithoutWritingAgain() {
+    writer.write("first");
+    registered();
+    writer.write("next");
+    commits.get(commits.size() - 1).run();
+    String namespace = JobCheckpointWriter.NAMESPACE;
+    when(store.updateState(eq(id), eq(namespace), anyString(), eq(0), eq(7L)))
+        .thenThrow(new IllegalStateException("reply lost"))
+        .thenReturn(StateWriteResult.VERSION_CONFLICT);
+    assertThrows(IllegalStateException.class, writer::flush);
+    assertTrue(writer.hasUnflushed());
+    ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+    verify(store).updateState(eq(id), eq(namespace), json.capture(), eq(0), eq(7L));
+    when(store.getState(id, namespace))
+        .thenReturn(Optional.of(new VersionedState(json.getValue(), 1)));
+    writer.flush();
+    assertFalse(writer.hasUnflushed());
+    verify(store, never()).updateState(eq(id), eq(namespace), anyString(), eq(1), eq(7L));
+  }
+
+  @Test
   void seedLoadsOnceAndFirstWriteCreatesOwnVersionZero() {
     CheckpointSeedSource source = mock(CheckpointSeedSource.class);
     when(source.seed(id)).thenReturn(Optional.of("seed-json"));

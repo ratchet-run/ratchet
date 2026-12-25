@@ -415,7 +415,8 @@ class JobStateFlusherTest {
     verify(executor).schedule(any(Runnable.class), eq(10_000_000_000L), eq(TimeUnit.NANOSECONDS));
     verify(executor).schedule(any(Runnable.class), eq(1_000_000_000L), eq(TimeUnit.NANOSECONDS));
     flusher.flushAll();
-    verify(checkpoint).flush();
+    verify(checkpoint).flushForShutdown();
+    verify(progress, never()).flushForShutdown();
     verify(progress, never()).flush();
   }
 

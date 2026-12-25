@@ -189,7 +189,7 @@ final class ReleaseRetries {
   }
 
   void recoverGuardedOutcome() {
-    drain.recoverOne();
+    drain.recoverRetained();
   }
 
   private Result schedule(Release release, RetryDrain.Entry entry, Retry retry) {

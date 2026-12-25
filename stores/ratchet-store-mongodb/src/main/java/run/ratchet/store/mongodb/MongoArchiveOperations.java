@@ -33,6 +33,7 @@ import static run.ratchet.store.mongodb.MongoFieldNames.ENCRYPTED_STATE;
 import static run.ratchet.store.mongodb.MongoFieldNames.ENCRYPTION_KEY_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.JOB_ID;
+import static run.ratchet.store.mongodb.MongoFieldNames.JOB_TYPE;
 import static run.ratchet.store.mongodb.MongoFieldNames.NAMESPACE;
 import static run.ratchet.store.mongodb.MongoFieldNames.ORIGINAL_JOB_ID;
 import static run.ratchet.store.mongodb.MongoFieldNames.PROPERTY_KEY;
@@ -51,6 +52,7 @@ import com.mongodb.client.result.DeleteResult;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,6 +65,7 @@ import run.ratchet.api.Nullable;
 import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.JobEntity;
+import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.id.UuidV7Factory;
 import run.ratchet.store.spi.ArchiveStore;
 import run.ratchet.store.util.ArchiveHelper;
@@ -75,6 +78,8 @@ import run.ratchet.store.util.ExtensionArchiveJson;
  * driver session.
  */
 final class MongoArchiveOperations implements ArchiveStore {
+  private static final List<String> JOB_TYPES =
+      Arrays.stream(JobExecutionType.values()).map(Enum::name).toList();
 
   private final MongoStoreContext ctx;
   private final MongoBusinessKeyReservations reservations;
@@ -282,6 +287,8 @@ final class MongoArchiveOperations implements ArchiveStore {
     }
     return and(
         terminalOlderThan(olderThan),
+        in(JOB_TYPE, JOB_TYPES),
+        MongoStoreContext.resumable(),
         nin(ID, reservations.heldOwners()),
         nin("depends_on", unfinished),
         MongoPartitionOperations.unprotectedJobs(ctx));

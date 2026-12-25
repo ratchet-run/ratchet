@@ -48,6 +48,20 @@ class MicrometerMetricsCollectorTest {
   }
 
   @Test
+  void countsLostFinalWritesByKind() {
+    var registry = new SimpleMeterRegistry();
+    var collector = new MicrometerMetricsCollector(registry);
+    collector.finalStateWriteLost("checkpoint");
+    collector.finalStateWriteLost("checkpoint");
+    collector.finalStateWriteLost("progress");
+    var losses = registry.get("ratchet.store.final.state.lost");
+    assertEquals(2.0, losses.tag("kind", "checkpoint").counter().count());
+    assertEquals(
+        1.0,
+        registry.get("ratchet.store.final.state.lost").tag("kind", "progress").counter().count());
+  }
+
+  @Test
   void bundledCoordinatorTransportsAndFailuresKeepTheirTags() {
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     MicrometerMetricsCollector collector = new MicrometerMetricsCollector(registry);

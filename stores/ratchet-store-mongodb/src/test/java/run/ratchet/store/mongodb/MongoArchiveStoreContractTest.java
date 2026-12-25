@@ -66,12 +66,26 @@ class MongoArchiveStoreContractTest extends AbstractArchiveStoreContract {
   }
 
   @Override
-  protected void overwriteBackoffPolicy(UUID id, String name) {
+  protected void overwriteName(UUID id, ArchiveField field, String name) {
+    String key =
+        switch (field) {
+          case BACKOFF_POLICY -> MongoFieldNames.BACKOFF_POLICY;
+          case JOB_TYPE -> MongoFieldNames.JOB_TYPE;
+          case STATUS -> MongoFieldNames.STATUS;
+        };
+    overwriteName(id, key, name);
+  }
+
+  @Test
+  void archiveSkipsUnknownPausedFromStatusBeforeLimit() throws InterruptedException {
+    assertArchiveSkipsUnknown(
+        (id, name) -> overwriteName(id, MongoFieldNames.PAUSED_FROM_STATUS, name),
+        JobStatus.PENDING.name());
+  }
+
+  private void overwriteName(UUID id, String key, String name) {
     var result =
-        fixture
-            .database()
-            .getCollection("scheduler_job")
-            .updateOne(eq("_id", id), set("backoff_policy", name));
+        fixture.database().getCollection("scheduler_job").updateOne(eq("_id", id), set(key, name));
     assertEquals(1, result.getMatchedCount());
   }
 
@@ -99,7 +113,7 @@ class MongoArchiveStoreContractTest extends AbstractArchiveStoreContract {
       assertTrue(
           store().compareAndSwapStatus(id, JobStatus.PENDING, JobStatus.CANCELED, "no longer"));
     }
-    overwriteBackoffPolicy(damaged, null);
+    overwriteName(damaged, ArchiveField.BACKOFF_POLICY, null);
 
     assertEquals(
         2,

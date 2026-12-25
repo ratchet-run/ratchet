@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
@@ -55,15 +56,69 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
     cleanupStore();
   }
 
-  /** Removes or restores the schema rule that lists the known backoff policy names. */
-  protected void allowAnyBackoffPolicyName(boolean allowed) {}
+  protected enum ArchiveField {
+    BACKOFF_POLICY,
+    JOB_TYPE,
+    STATUS
+  }
 
-  /**
-   * Stores a backoff policy name directly on a job. The default skips the test for fixtures that
-   * cannot write raw values. Each bundled store overrides this method.
-   */
-  protected void overwriteBackoffPolicy(UUID jobId, String name) {
-    throw new TestAbortedException("store does not expose raw backoff policy writes");
+  /** Allows or rejects unknown names during a rolling upgrade test. */
+  protected void allowUnknownName(ArchiveField field, boolean allowed) {}
+
+  protected void overwriteName(UUID jobId, ArchiveField field, String name) {
+    throw new TestAbortedException("store does not expose raw enum writes");
+  }
+
+  @Test
+  void archiveSkipsUnknownJobTypeBeforeLimit() throws InterruptedException {
+    assertArchiveSkipsUnknown(ArchiveField.JOB_TYPE);
+  }
+
+  @Test
+  void archiveSkipsUnknownStatusBeforeLimit() throws InterruptedException {
+    assertArchiveSkipsUnknown(ArchiveField.STATUS);
+  }
+
+  private void assertArchiveSkipsUnknown(ArchiveField field) throws InterruptedException {
+    try {
+      allowUnknownName(field, true);
+      assertArchiveSkipsUnknown(
+          (id, name) -> overwriteName(id, field, name),
+          field == ArchiveField.JOB_TYPE ? "SINGLE" : "SUCCEEDED");
+    } finally {
+      restoreConstraint(field);
+    }
+  }
+
+  protected final void assertArchiveSkipsUnknown(
+      BiConsumer<UUID, String> overwrite, String knownName) throws InterruptedException {
+    var held = completeJob(persist(newPendingJob())).getId();
+    waitPast(Instant.now());
+    var first = completeJob(persist(newPendingJob())).getId();
+    waitPast(Instant.now());
+    var second = completeJob(persist(newPendingJob())).getId();
+    var cutoff = Instant.now().plusSeconds(60);
+    overwrite.accept(held, "FUTURE");
+    assertEquals(2, archiveStore().countJobsForArchiving(cutoff));
+    for (var expected : List.of(first, second)) {
+      var ids = archiveStore().findJobIdsForArchiving(cutoff, 1);
+      assertEquals(List.of(expected), ids);
+      assertEquals(1, archiveStore().archiveAndDeleteJobsBatch(ids, "test", "tck"));
+      assertTrue(archiveStore().findArchivedJob(expected).isPresent());
+    }
+    assertEquals(0, archiveStore().countJobsForArchiving(cutoff));
+    assertTrue(archiveStore().findJobIdsForArchiving(cutoff, 1).isEmpty());
+    assertTrue(archiveStore().findArchivedJob(held).isEmpty());
+    overwrite.accept(held, knownName);
+    assertEquals(List.of(held), archiveStore().findJobIdsForArchiving(cutoff, 1));
+  }
+
+  private void restoreConstraint(ArchiveField field) {
+    try {
+      cleanupStore();
+    } finally {
+      allowUnknownName(field, false);
+    }
   }
 
   @Test
@@ -221,8 +276,8 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
 
     try {
       // A newer version can add a policy during a rolling upgrade.
-      allowAnyBackoffPolicyName(true);
-      overwriteBackoffPolicy(first, "FIBONACCI");
+      allowUnknownName(ArchiveField.BACKOFF_POLICY, true);
+      overwriteName(first, ArchiveField.BACKOFF_POLICY, "FIBONACCI");
 
       assertEquals(
           2, archiveStore().archiveAndDeleteJobsBatch(List.of(first, second), "test", "tck"));
@@ -235,11 +290,7 @@ public abstract class AbstractArchiveStoreContract implements JobStoreContractFi
           BackoffPolicy.FIXED,
           archiveStore().findArchivedJob(second).orElseThrow().getBackoffPolicy());
     } finally {
-      try {
-        cleanupStore();
-      } finally {
-        allowAnyBackoffPolicyName(false);
-      }
+      restoreConstraint(ArchiveField.BACKOFF_POLICY);
     }
   }
 

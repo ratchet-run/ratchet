@@ -70,10 +70,9 @@ class MongoArchiveOperationsIT extends BaseDocumentStoreIT {
     var bad = complete(store().save(newPendingJob())).getId();
     jobs.updateOne(eq("_id", bad), set("job_type", "UNKNOWN"));
 
-    assertTrue(
-        archive
-            .findJobIdsForArchiving(Instant.now().plusSeconds(60), 10)
-            .containsAll(List.of(good, bad)));
+    var selected = archive.findJobIdsForArchiving(Instant.now().plusSeconds(60), 10);
+    assertTrue(selected.contains(good));
+    assertFalse(selected.contains(bad));
     var failure =
         assertThrows(
             RuntimeException.class,
