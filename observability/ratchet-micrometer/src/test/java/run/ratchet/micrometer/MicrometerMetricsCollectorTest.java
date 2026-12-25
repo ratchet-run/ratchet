@@ -35,6 +35,16 @@ import run.ratchet.spi.ProtectedSurface;
 
 class MicrometerMetricsCollectorTest {
   @Test
+  void countsLostLinesByReason() {
+    var registry = new SimpleMeterRegistry();
+    var collector = new MicrometerMetricsCollector(registry);
+    collector.jobLogsLost("full", 3);
+    collector.jobLogsLost("store", 2);
+    assertEquals(3.0, registry.get("ratchet.logs.lost").tag("reason", "full").counter().count());
+    assertEquals(2.0, registry.get("ratchet.logs.lost").tag("reason", "store").counter().count());
+  }
+
+  @Test
   void recordsBatchCountsAndParallelRunTime() {
     var registry = new SimpleMeterRegistry();
     new MicrometerMetricsCollector(registry).batchCompleted(4, 3, 1, 100, 280);

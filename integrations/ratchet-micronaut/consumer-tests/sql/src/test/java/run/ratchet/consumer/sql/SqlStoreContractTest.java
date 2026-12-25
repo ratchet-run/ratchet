@@ -16,6 +16,8 @@
 package run.ratchet.consumer.sql;
 
 import io.micronaut.context.ApplicationContext;
+import java.sql.SQLException;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
@@ -48,6 +50,7 @@ import run.ratchet.tck.store.AbstractTagStoreContract;
 import run.ratchet.tck.store.AbstractUnicodeStringKeyStoreContract;
 import run.ratchet.tck.store.AbstractWorkflowConditionStoreContract;
 import run.ratchet.tck.store.JobStoreContractFixture;
+import run.ratchet.tck.store.SqlJobLogs;
 
 /** Existing store TCK contracts exercised through Ratchet's Micronaut transactional store proxy. */
 class SqlStoreContractTest {
@@ -187,7 +190,12 @@ class SqlStoreContractTest {
   class Analytics extends AbstractJobAnalyticsStoreContract implements StoreFixture {}
 
   @Nested
-  class Audit extends AbstractJobAuditStoreContract implements StoreFixture {}
+  class Audit extends AbstractJobAuditStoreContract implements StoreFixture {
+    @Override
+    protected RawLog rawLog(UUID id) throws SQLException {
+      return SqlJobLogs.read(SqlApplication.connection(database), id);
+    }
+  }
 
   @Nested
   class DualWrite extends AbstractDualWriteInvariantContract implements StoreFixture {}

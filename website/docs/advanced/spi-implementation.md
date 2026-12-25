@@ -251,7 +251,7 @@ See [Metrics Collection](./metrics-collection.md) for detailed guidance.
 
 **Module:** `ratchet-api`
 **Package:** `run.ratchet.spi`
-**Default:** Created by `DefaultJobLoggerFactory` as a per-execution `JBossLoggingJobLogger`, which bridges to JBoss Logging and publishes `JobLogLine` events through the internal event publisher.
+**Default:** Created by `DefaultJobLoggerFactory` as a per-execution `JBossLoggingJobLogger`, which bridges to JBoss Logging and optionally saves lines when `ratchet.logs.save-enabled=true`. Custom factories handle their own storage.
 **Annotation:** `@Incubating`
 
 Per-job isolated logging.
@@ -771,7 +771,7 @@ A store advertises each of these by implementing the interface; the engine probe
 | `ArchiveStore` | Job archiving | `archiveAndDeleteJobsBatch()`, `findArchivedJobs()` |
 | `JobQueryStore` | Read-only admin/query projections and tag lookups | `searchJobs()`, `countJobs()`, `findJobIdsByTag()` |
 | `JobAnalyticsStore` | Aggregate counts, rates, and percentiles | `countJobsByStatus()`, `getQueueWaitTimePercentile()` |
-| `JobAuditStore` | Execution history and per-job logs | `saveExecution()`, `findExecutionsByJobId()`, `appendLogs()` |
+| `JobAuditStore` | Execution history and per-job logs | `saveExecution()`, `findExecutionsByJobId()`, `appendLogs()`, `findLogsByJobId()` |
 | `JobPropertyStore` | Indexed plaintext extension metadata | `putProperty()`, `getProperty()`, `getPropertiesByPrefix()` |
 | `JobStateStore` | Mutable per-job, per-namespace JSON state with version CAS | `getState()`, `initState()`, `updateState()`, `VersionedState` |
 

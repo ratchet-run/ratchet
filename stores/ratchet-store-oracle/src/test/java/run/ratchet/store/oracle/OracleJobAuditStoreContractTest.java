@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
@@ -35,6 +36,7 @@ import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractSqlClaimExecutionAuditContract;
 import run.ratchet.tck.store.JdbcLockWait;
+import run.ratchet.tck.store.SqlJobLogs;
 
 class OracleJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContract {
 
@@ -144,5 +146,10 @@ class OracleJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditCont
   @Override
   public void cleanupStore() {
     fixture.cleanupStore();
+  }
+
+  @Override
+  protected RawLog rawLog(UUID id) throws SQLException {
+    return SqlJobLogs.read(fixture.openConnection(), id);
   }
 }

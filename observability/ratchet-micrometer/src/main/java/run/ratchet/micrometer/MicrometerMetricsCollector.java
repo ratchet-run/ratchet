@@ -141,6 +141,11 @@ public class MicrometerMetricsCollector implements MetricsCollector {
   }
 
   @Override
+  public void jobLogsLost(String reason, int count) {
+    if (registry != null) counter("ratchet.logs.lost", "reason", reason).increment(count);
+  }
+
+  @Override
   public void jobStarted(UUID jobId, JobType type, JobPriority priority) {
     if (registry == null) {
       return;

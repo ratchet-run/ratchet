@@ -84,6 +84,18 @@ import run.ratchet.store.spi.PartitionStore;
 class RatchetEngineWiringTest {
 
   @Test
+  void logSettingsReachEngine() {
+    runner()
+        .withPropertyValues("ratchet.logs.save-enabled=true", "ratchet.logs.min-level=WARN")
+        .run(
+            context -> {
+              var options = context.getBean(RatchetOptions.class).maintenance();
+              assertThat(options.logSaveEnabled()).isTrue();
+              assertThat(options.logMinLevel()).isEqualTo("WARN");
+            });
+  }
+
+  @Test
   void releasePoolUsesOptionsBean() {
     runner()
         .withPropertyValues("ratchet.worker.release-threads=4")

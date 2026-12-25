@@ -18,10 +18,12 @@ package run.ratchet.tck.store;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -42,6 +44,7 @@ import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
+import run.ratchet.store.util.EncryptionEnvelope;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RecordingEngine;
 import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 
@@ -473,8 +476,20 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
     assertEquals(0, auditStore().purgeLogsOlderThan(now.plusSeconds(10)));
   }
 
+  public record RawLog(String message, String mdc) {}
+
+  protected abstract RawLog rawLog(UUID id) throws SQLException;
+
+  private void assertEncryptedLog(JobLogEntity log) throws SQLException {
+    var raw = rawLog(log.getId());
+    assertNotEquals(log.getMessage(), raw.message());
+    assertTrue(EncryptionEnvelope.isFramed(raw.message()));
+    assertNotEquals(log.getMdcJson(), raw.mdc());
+    assertTrue(raw.mdc().startsWith("\"" + EncryptionEnvelope.MARKER));
+  }
+
   @Test
-  void logsRespectBothStoredAndCapturedOptIn() {
+  void logsRespectBothStoredAndCapturedOptIn() throws SQLException {
     var engine = new RecordingEngine();
     EncryptionHolder.install(
         List.of(engine), RecordingEngine.ALGORITHM_ID, new SingleKeyProvider(), false);
@@ -485,8 +500,14 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
     var now = Instant.now();
     var log =
         new JobLogEntity(opted, now, JobLogEntity.LogLevel.INFO, "secret", Map.of("token", "abc"));
-    var captured = new JobLogEntity(plain, now, JobLogEntity.LogLevel.INFO, "captured", null, true);
-    assertEquals(3, auditStore().appendLogs(List.of(log, captured, line(plain, now, "clear"))));
+    var captured =
+        new JobLogEntity(
+            plain, now, JobLogEntity.LogLevel.INFO, "captured", Map.of("source", "worker"), true);
+    var clear = line(plain, now, "clear");
+    assertEquals(3, auditStore().appendLogs(List.of(log, captured, clear)));
+    assertEncryptedLog(log);
+    assertEncryptedLog(captured);
+    assertEquals("clear", rawLog(clear.getId()).message());
     assertTrue(
         engine.encryptedPlaintexts.containsAll(List.of("secret", log.getMdcJson(), "captured")));
     assertFalse(engine.encryptedPlaintexts.contains("clear"));
@@ -498,7 +519,7 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
   }
 
   @Test
-  void globalEncryptionProtectsBothLogValues() {
+  void globalEncryptionProtectsBothLogValues() throws SQLException {
     var id = persist(newPendingJob()).getId();
     var engine = new RecordingEngine();
     EncryptionHolder.install(
@@ -511,6 +532,7 @@ public abstract class AbstractJobAuditStoreContract implements JobStoreContractF
             largeAuditText(),
             Map.of("key", "value"));
     assertEquals(1, auditStore().appendLogs(List.of(log)));
+    assertEncryptedLog(log);
     assertTrue(engine.encryptedPlaintexts.containsAll(List.of(log.getMessage(), log.getMdcJson())));
     var read = auditStore().findLogsByJobId(id, 1, 0).get(0);
     assertEquals(log.getMessage(), read.getMessage());

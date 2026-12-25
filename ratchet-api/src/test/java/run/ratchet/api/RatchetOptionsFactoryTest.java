@@ -824,6 +824,8 @@ class RatchetOptionsFactoryTest {
                     Map.entry("ratchet.jobs.archive-cron", "0 0 4 * * ?"),
                     Map.entry("ratchet.jobs.retention-days", "23"),
                     Map.entry("ratchet.jobs.archive-batch-size", "24"),
+                    Map.entry("ratchet.logs.save-enabled", "true"),
+                    Map.entry("ratchet.logs.min-level", "warn"),
                     Map.entry("ratchet.logs.purge-enabled", "false"),
                     Map.entry("ratchet.logs.purge-cron", "0 0 5 * * ?"),
                     Map.entry("ratchet.logs.retention-days", "25"),
@@ -872,6 +874,8 @@ class RatchetOptionsFactoryTest {
     assertEquals("0 0 4 * * ?", options.maintenance().jobArchiveCron());
     assertEquals(23L, options.maintenance().jobRetentionDays());
     assertEquals(24, options.maintenance().jobArchiveBatchSize());
+    assertTrue(options.maintenance().logSaveEnabled());
+    assertEquals("WARN", options.maintenance().logMinLevel());
     assertFalse(options.maintenance().logPurgeEnabled());
     assertEquals("0 0 5 * * ?", options.maintenance().logPurgeCron());
     assertEquals(25L, options.maintenance().logRetentionDays());

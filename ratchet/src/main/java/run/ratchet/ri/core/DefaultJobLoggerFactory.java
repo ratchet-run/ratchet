@@ -19,39 +19,49 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Clock;
 import java.util.Objects;
-import run.ratchet.ri.core.internal.InternalEventPublisher;
+import org.jboss.logging.Logger;
+import run.ratchet.api.RatchetOptions.MaintenanceOptions;
 import run.ratchet.spi.JobLogger;
 import run.ratchet.spi.JobLoggerContext;
 import run.ratchet.spi.JobLoggerFactory;
+import run.ratchet.spi.MetricsCollector;
+import run.ratchet.store.entity.JobLogEntity.LogLevel;
+import run.ratchet.store.spi.JobAuditStore;
 
-/** Default per-job logger factory backed by JBoss Logging and Ratchet log events. */
+/** Creates job loggers for workers and callbacks. */
 @ApplicationScoped
 public class DefaultJobLoggerFactory implements JobLoggerFactory {
-
-  private final InternalEventPublisher eventPublisher;
   private final Clock clock;
+  private volatile JobLogBuffer buffer;
 
   protected DefaultJobLoggerFactory() {
-    this.eventPublisher = null;
-    this.clock = null;
-  }
-
-  public DefaultJobLoggerFactory(InternalEventPublisher eventPublisher) {
-    this(eventPublisher, Clock.systemUTC());
+    clock = null;
   }
 
   @Inject
-  public DefaultJobLoggerFactory(InternalEventPublisher eventPublisher, Clock clock) {
-    this.eventPublisher = Objects.requireNonNull(eventPublisher, "eventPublisher must not be null");
-    this.clock = Objects.requireNonNull(clock, "clock must not be null");
+  public DefaultJobLoggerFactory(Clock clock) {
+    this.clock = Objects.requireNonNull(clock);
+  }
+
+  public JobLogBuffer configure(
+      MaintenanceOptions options,
+      JobAuditStore store,
+      BatchCompletionTransaction transactions,
+      MetricsCollector metrics) {
+    if (getClass() != DefaultJobLoggerFactory.class || !options.logSaveEnabled()) return null;
+    if (store == null) {
+      Logger.getLogger(DefaultJobLoggerFactory.class)
+          .warn("Job log saving is disabled because the store has no JobAuditStore");
+      return null;
+    }
+    buffer =
+        new JobLogBuffer(
+            store, transactions, metrics, LogLevel.valueOf(options.logMinLevel()), clock);
+    return buffer;
   }
 
   @Override
   public JobLogger create(JobLoggerContext context) {
-    if (eventPublisher == null) {
-      throw new IllegalStateException(
-          "DefaultJobLoggerFactory requires an injected InternalEventPublisher");
-    }
-    return new JBossLoggingJobLogger(context.jobId(), eventPublisher, clock);
+    return new JBossLoggingJobLogger(context.jobId(), buffer, context.encryptedPayload());
   }
 }

@@ -164,8 +164,8 @@ class RatchetExecutionConfiguration {
 
   @Singleton
   @Requires(missingBeans = JobLoggerFactory.class)
-  JobLoggerFactory defaultJobLoggerFactory(InternalEventPublisher eventPublisher, Clock clock) {
-    return new DefaultJobLoggerFactory(eventPublisher, clock);
+  JobLoggerFactory defaultJobLoggerFactory(Clock clock) {
+    return new DefaultJobLoggerFactory(clock);
   }
 
   @Singleton
@@ -560,6 +560,7 @@ class RatchetExecutionConfiguration {
       MetricsCollector metrics,
       AfterCommitRegistrar registrar,
       SingletonLeaseService leases,
+      JobLoggerFactory jobLoggerFactory,
       ErrorSanitizer sanitizer,
       PreExecutionValidator validationFacade,
       RetryPolicy retryPolicy,
@@ -588,7 +589,8 @@ class RatchetExecutionConfiguration {
             payloadSerializer,
             observabilityFacade,
             clock,
-            sanitizer),
+            sanitizer,
+            jobLoggerFactory),
         options.timeout().signalTimeoutLeaseTtlSeconds(),
         options.events().durable(),
         retryPolicy,

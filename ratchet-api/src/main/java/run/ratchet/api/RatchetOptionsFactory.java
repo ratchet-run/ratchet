@@ -116,6 +116,8 @@ public final class RatchetOptionsFactory {
                     .jobArchiveCron(config.get(RatchetConfigKeys.JOB_ARCHIVE_CRON))
                     .jobRetentionDays(config.get(RatchetConfigKeys.JOB_RETENTION_DAYS))
                     .jobArchiveBatchSize(config.get(RatchetConfigKeys.JOB_ARCHIVE_BATCH_SIZE))
+                    .logSaveEnabled(config.get(RatchetConfigKeys.LOG_SAVE_ENABLED))
+                    .logMinLevel(config.get(RatchetConfigKeys.LOG_MIN_LEVEL))
                     .logPurgeEnabled(config.get(RatchetConfigKeys.LOG_PURGE_ENABLED))
                     .logPurgeCron(config.get(RatchetConfigKeys.LOG_PURGE_CRON))
                     .logRetentionDays(config.get(RatchetConfigKeys.LOG_RETENTION_DAYS))

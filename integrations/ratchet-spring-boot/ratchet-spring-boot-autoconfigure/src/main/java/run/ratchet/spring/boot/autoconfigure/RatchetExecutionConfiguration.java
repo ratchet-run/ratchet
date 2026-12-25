@@ -137,9 +137,8 @@ class RatchetExecutionConfiguration {
 
   @Bean(destroyMethod = "")
   @ConditionalOnMissingBean(JobLoggerFactory.class)
-  DefaultJobLoggerFactory defaultJobLoggerFactory(
-      InternalEventPublisher eventPublisher, Clock clock) {
-    return new DefaultJobLoggerFactory(eventPublisher, clock);
+  DefaultJobLoggerFactory defaultJobLoggerFactory(Clock clock) {
+    return new DefaultJobLoggerFactory(clock);
   }
 
   @Bean(destroyMethod = "")
@@ -511,6 +510,7 @@ class RatchetExecutionConfiguration {
       MetricsCollector metrics,
       AfterCommitRegistrar registrar,
       SingletonLeaseService leases,
+      JobLoggerFactory jobLoggerFactory,
       ErrorSanitizer sanitizer,
       PreExecutionValidator validationFacade,
       RetryPolicy retryPolicy,
@@ -539,7 +539,8 @@ class RatchetExecutionConfiguration {
             payloadSerializer,
             observabilityFacade,
             clock,
-            sanitizer),
+            sanitizer,
+            jobLoggerFactory),
         options.timeout().signalTimeoutLeaseTtlSeconds(),
         options.events().durable(),
         retryPolicy,

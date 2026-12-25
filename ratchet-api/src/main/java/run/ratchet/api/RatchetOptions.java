@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import run.ratchet.api.internal.RatchetConfigKeys;
 import run.ratchet.spi.CallerPrincipalResolver;
@@ -238,6 +239,8 @@ public class RatchetOptions {
     builder.maintenance.jobArchiveCron = maintenance.jobArchiveCron();
     builder.maintenance.jobRetentionDays = maintenance.jobRetentionDays();
     builder.maintenance.jobArchiveBatchSize = maintenance.jobArchiveBatchSize();
+    builder.maintenance.logSaveEnabled = maintenance.logSaveEnabled();
+    builder.maintenance.logMinLevel = maintenance.logMinLevel();
     builder.maintenance.logPurgeEnabled = maintenance.logPurgeEnabled();
     builder.maintenance.logPurgeCron = maintenance.logPurgeCron();
     builder.maintenance.logRetentionDays = maintenance.logRetentionDays();
@@ -809,6 +812,8 @@ public class RatchetOptions {
    * @param jobArchiveCron cron expression controlling the job-archive cadence
    * @param jobRetentionDays age in days at which terminal jobs become eligible for archive
    * @param jobArchiveBatchSize maximum number of jobs in each archive batch
+   * @param logSaveEnabled save lines from the default job logger
+   * @param logMinLevel lowest level to save
    * @param logPurgeEnabled {@code true} to run the execution-log purge job
    * @param logPurgeCron cron expression controlling the log-purge cadence
    * @param logRetentionDays age in days at which execution-log rows become eligible for purge
@@ -826,6 +831,8 @@ public class RatchetOptions {
       String jobArchiveCron,
       long jobRetentionDays,
       int jobArchiveBatchSize,
+      boolean logSaveEnabled,
+      String logMinLevel,
       boolean logPurgeEnabled,
       String logPurgeCron,
       long logRetentionDays,
@@ -835,6 +842,13 @@ public class RatchetOptions {
       int batchMaxPartitions,
       Duration batchPartitionGrace) {
     public MaintenanceOptions {
+      logMinLevel =
+          requireText("ratchet.logs.min-level", logMinLevel).trim().toUpperCase(Locale.ROOT);
+      if (!Set.of("TRACE", "DEBUG", "INFO", "WARN", "ERROR").contains(logMinLevel))
+        throw new IllegalArgumentException(
+            "Invalid ratchet.logs.min-level '"
+                + logMinLevel
+                + "'. Expected TRACE, DEBUG, INFO, WARN or ERROR.");
       Objects.requireNonNull(batchFoldTimeout, "batchFoldTimeout");
       if (batchFoldTimeout.isZero() || batchFoldTimeout.isNegative())
         throw new IllegalArgumentException("Fold timeout must be positive");
@@ -1620,6 +1634,8 @@ public class RatchetOptions {
     private String jobArchiveCron = "0 0 1 * * ?";
     private long jobRetentionDays = 90L;
     private int jobArchiveBatchSize = 1000;
+    private boolean logSaveEnabled;
+    private String logMinLevel = "INFO";
     private boolean logPurgeEnabled = true;
     private String logPurgeCron = "0 30 2 * * ?";
     private long logRetentionDays = 30L;
@@ -1707,6 +1723,21 @@ public class RatchetOptions {
       return this;
     }
 
+    /** Set to {@code true} to save lines from the default job logger. Defaults to {@code false}. */
+    public MaintenanceBuilder logSaveEnabled(boolean enabled) {
+      logSaveEnabled = enabled;
+      return this;
+    }
+
+    /**
+     * Sets the lowest level to save. Accepts TRACE, DEBUG, INFO, WARN or ERROR in any case.
+     * Defaults to INFO.
+     */
+    public MaintenanceBuilder logMinLevel(String level) {
+      logMinLevel = level;
+      return this;
+    }
+
     public MaintenanceBuilder logPurgeEnabled(boolean logPurgeEnabled) {
       this.logPurgeEnabled = logPurgeEnabled;
       return this;
@@ -1731,6 +1762,8 @@ public class RatchetOptions {
           jobArchiveCron,
           jobRetentionDays,
           jobArchiveBatchSize,
+          logSaveEnabled,
+          logMinLevel,
           logPurgeEnabled,
           logPurgeCron,
           logRetentionDays,

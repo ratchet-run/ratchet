@@ -21,7 +21,12 @@ import run.ratchet.api.Incubating;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobType;
 
-/** Metadata available when creating a per-job logger. */
+/**
+ * Metadata available when creating a per-job logger.
+ *
+ * @param encryptedPayload true if the job payload is encrypted. The default logger also encrypts
+ *     stored messages and diagnostic context for these jobs.
+ */
 @Incubating
 public record JobLoggerContext(
     UUID jobId,
@@ -29,7 +34,8 @@ public record JobLoggerContext(
     JobPriority priority,
     String nodeId,
     String createdBy,
-    Map<String, String> params) {
+    Map<String, String> params,
+    boolean encryptedPayload) {
 
   public JobLoggerContext {
     params = params == null ? Map.of() : Map.copyOf(params);

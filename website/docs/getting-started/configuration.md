@@ -341,6 +341,8 @@ Set `ratchet.lifecycle.shutdown-timeout` or `RATCHET_LIFECYCLE_SHUTDOWN_TIMEOUT`
 | `jobArchiveBatchSize(int)` | `1000` | Jobs per archive batch |
 | `logPurgeEnabled(boolean)` | `true` | Enable job log purging |
 | `logPurgeCron(String)` | `0 30 2 * * ?` | Log purge schedule |
+| `logSaveEnabled(boolean)` | `false` | Save default job logger lines |
+| `logMinLevel(String)` | `INFO` | Lowest saved level |
 | `logRetentionDays(long)` | `30` | Job log retention |
 | `payload.maxPayloadKb(int)` | `100` | UTF-8 serialized job payload cap in 1024-byte units, measured before encryption/store overhead |
 | `payload.maxResultBytes(long)` | `65536` | Persisted result cap; `0` disables truncation |

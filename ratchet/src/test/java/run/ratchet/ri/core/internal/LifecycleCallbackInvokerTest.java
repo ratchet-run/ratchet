@@ -37,6 +37,8 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import run.ratchet.api.AttemptToken;
 import run.ratchet.api.JobContext;
@@ -45,6 +47,7 @@ import run.ratchet.api.internal.CheckpointBindings;
 import run.ratchet.api.internal.JobCheckpoints;
 import run.ratchet.api.internal.JobProgressSink;
 import run.ratchet.api.internal.ProgressBindings;
+import run.ratchet.ri.core.JBossLoggingJobLogger;
 import run.ratchet.ri.security.DefaultErrorSanitizer;
 import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.PayloadSerializer;
@@ -93,7 +96,8 @@ class LifecycleCallbackInvokerTest {
             serializer,
             mock(ExecutionObserver.class),
             Clock.systemUTC(),
-            new DefaultErrorSanitizer());
+            new DefaultErrorSanitizer(),
+            ctx -> new JBossLoggingJobLogger(ctx.jobId()));
     AttemptToken token = new AttemptToken(job.getId(), 7);
     JobCheckpoints checkpoints = mock(JobCheckpoints.class);
     JobProgressSink progress = mock(JobProgressSink.class);
@@ -153,12 +157,52 @@ class LifecycleCallbackInvokerTest {
             serializer,
             observer,
             Clock.systemUTC(),
-            new DefaultErrorSanitizer())
+            new DefaultErrorSanitizer(),
+            ctx -> new JBossLoggingJobLogger(ctx.jobId()))
         .invokeOnSuccess(job);
     ArgumentCaptor<JobPayload> invoked = ArgumentCaptor.forClass(JobPayload.class);
     verify(invoker).invoke(invoked.capture());
     assertEquals(Arrays.asList((Object) null), invoked.getValue().args());
     verify(observer, never()).recordCallbackFailure(any(), any(), eq(1));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void detachedFailureCallbackRunsEvenIfLoggerCreationFails(boolean fails) throws Exception {
+    var job = new JobEntity();
+    job.setId(UUID.randomUUID());
+    job.setEncryptedPayload(true);
+    job.setOnFailurePayload(
+        new JobPayload(
+            "Target",
+            "failure",
+            "(Ljava/lang/Object;)V",
+            true,
+            Arrays.asList((Object) null),
+            List.of(0)));
+    var invoker = mock(JobPayloadInvoker.class);
+    when(invoker.materializeArguments(any(), any())).thenAnswer(call -> call.getArgument(0));
+    var logger = new JBossLoggingJobLogger(job.getId());
+    var callbacks =
+        new LifecycleCallbackInvoker(
+            mock(PreExecutionValidator.class),
+            invoker,
+            mock(PayloadSerializer.class),
+            mock(ExecutionObserver.class),
+            Clock.systemUTC(),
+            new DefaultErrorSanitizer(),
+            context -> {
+              assertEquals(job.getId(), context.jobId());
+              assertTrue(context.encryptedPayload());
+              if (fails) throw new IllegalStateException();
+              return logger;
+            });
+    callbacks.invokeOnFailureInJobContext(job, new RuntimeException());
+    var bound = ArgumentCaptor.forClass(JobPayload.class);
+    verify(invoker).invoke(bound.capture());
+    var actual = ((JobContext) bound.getValue().args().get(0)).logger();
+    if (fails) assertSame(JobMdcContext.NoOpJobLogger.INSTANCE, actual);
+    else assertSame(logger, actual);
   }
 
   @Test
@@ -186,7 +230,8 @@ class LifecycleCallbackInvokerTest {
             serializer,
             observer,
             Clock.systemUTC(),
-            new DefaultErrorSanitizer())
+            new DefaultErrorSanitizer(),
+            ctx -> new JBossLoggingJobLogger(ctx.jobId()))
         .invokeOnFailure(job, ex);
 
     ArgumentCaptor<JobPayload> materialized = ArgumentCaptor.forClass(JobPayload.class);
@@ -224,7 +269,8 @@ class LifecycleCallbackInvokerTest {
             serializer,
             observer,
             Clock.systemUTC(),
-            new DefaultErrorSanitizer())
+            new DefaultErrorSanitizer(),
+            ctx -> new JBossLoggingJobLogger(ctx.jobId()))
         .invokeOnSuccess(job);
 
     verify(validator).validateSecurity(callback);
@@ -281,7 +327,13 @@ class LifecycleCallbackInvokerTest {
         .when(invoker)
         .invoke(any());
     new LifecycleCallbackInvoker(
-            validator, invoker, serializer, observer, Clock.systemUTC(), sanitizer)
+            validator,
+            invoker,
+            serializer,
+            observer,
+            Clock.systemUTC(),
+            sanitizer,
+            ctx -> new JBossLoggingJobLogger(ctx.jobId()))
         .invokeOnSuccess(job);
     ArgumentCaptor<JobCallbackFailedEvent> event =
         ArgumentCaptor.forClass(JobCallbackFailedEvent.class);

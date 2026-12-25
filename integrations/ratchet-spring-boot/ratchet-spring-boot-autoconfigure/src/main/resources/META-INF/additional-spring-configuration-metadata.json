@@ -1,6 +1,18 @@
 {
   "properties": [
     {
+      "name": "ratchet.logs.save-enabled",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "Save lines from the default job logger."
+    },
+    {
+      "name": "ratchet.logs.min-level",
+      "type": "java.lang.String",
+      "defaultValue": "INFO",
+      "description": "Lowest level saved. Choose TRACE, DEBUG, INFO, WARN or ERROR."
+    },
+    {
       "name": "ratchet.schema.auto-migrate",
       "type": "java.lang.Boolean",
       "defaultValue": true,

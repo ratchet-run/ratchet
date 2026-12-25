@@ -19,9 +19,13 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
+import java.util.UUID;
+import run.ratchet.api.JobQueryService;
 import run.ratchet.api.JobSchedulerService;
+import run.ratchet.api.JobStatus;
 import run.ratchet.api.RatchetOptions;
 
 /**
@@ -34,8 +38,26 @@ public class ItResource {
 
   @Inject JobSchedulerService scheduler;
   @Inject ItJobs jobs;
+  @Inject JobQueryService queries;
   @Inject RatchetOptions options;
   @Inject UnmanagedSubmitter unmanagedSubmitter;
+
+  @POST
+  @Path("/log-and-fail")
+  @Produces(MediaType.TEXT_PLAIN)
+  public String logAndFail() {
+    return scheduler.enqueue(jobs::logAndFail).withMaxRetries(0).submit().id().toString();
+  }
+
+  @GET
+  @Path("/failed-log/{id}")
+  @Produces(MediaType.TEXT_PLAIN)
+  public String failedLog(@PathParam("id") UUID id) {
+    if (queries.getJobDetail(id).orElseThrow().summary().status() != JobStatus.FAILED)
+      return "pending";
+    var lines = queries.getJobLogs(id, 10, 0).items();
+    return lines.isEmpty() ? "pending" : lines.get(0).message();
+  }
 
   @POST
   @Path("/submit")

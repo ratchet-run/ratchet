@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.spi.JobStore;
 import run.ratchet.tck.store.AbstractSqlClaimExecutionAuditContract;
+import run.ratchet.tck.store.SqlJobLogs;
 
 class MysqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContract {
 
@@ -168,5 +170,10 @@ class MysqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContr
   @Override
   public void cleanupStore() {
     fixture.cleanupStore();
+  }
+
+  @Override
+  protected RawLog rawLog(UUID id) throws SQLException {
+    return SqlJobLogs.read(fixture.openConnection(), id);
   }
 }

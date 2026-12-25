@@ -9,7 +9,7 @@ This page lists every fixed key read by `RatchetOptionsFactory.fromEnvironment()
 
 The table is checked against `RatchetConfigKeys` during the website build. Adding, removing, or renaming a fixed key fails the documentation check until this reference is regenerated with `npm run docs:sync-config-reference`.
 
-This build exposes **75 fixed keys**.
+This build exposes **77 fixed keys**.
 
 <!-- CONFIG_REFERENCE_START -->
 
@@ -75,6 +75,8 @@ This build exposes **75 fixed keys**.
 | `ratchet.jobs.archive-cron` | `RATCHET_JOB_ARCHIVE_CRON` | `0 0 1 * * ?` | `JOB_ARCHIVE_CRON` |
 | `ratchet.jobs.retention-days` | `RATCHET_JOB_RETENTION_DAYS` | `90` | `JOB_RETENTION_DAYS` |
 | `ratchet.jobs.archive-batch-size` | `RATCHET_JOB_ARCHIVE_BATCH_SIZE` | `1000` | `JOB_ARCHIVE_BATCH_SIZE` |
+| `ratchet.logs.save-enabled` | `RATCHET_LOG_SAVE_ENABLED` | `false` | `LOG_SAVE_ENABLED` |
+| `ratchet.logs.min-level` | `RATCHET_LOG_MIN_LEVEL` | `INFO` | `LOG_MIN_LEVEL` |
 | `ratchet.logs.purge-enabled` | `RATCHET_LOG_PURGE_ENABLED` | `true` | `LOG_PURGE_ENABLED` |
 | `ratchet.logs.purge-cron` | `RATCHET_LOG_PURGE_CRON` | `0 30 2 * * ?` | `LOG_PURGE_CRON` |
 | `ratchet.logs.retention-days` | `RATCHET_LOG_RETENTION_DAYS` | `30` | `LOG_RETENTION_DAYS` |
@@ -139,7 +141,7 @@ Circuit-breaker settings are `failure-rate`, `window-size`, `wait-ms`, `half-ope
 
 ## Invalid values
 
-Values are trimmed and parsed through the typed catalog. An invalid value emits one warning and falls back to the default instead of being silently accepted. The [configuration guide](/getting-started/configuration) describes the corresponding builder options and CDI setup.
+Values are trimmed and parsed through the typed catalog. An invalid value emits one warning and falls back to the default instead of being silently accepted. The exception is `ratchet.logs.min-level`: an unknown level prevents startup. The [configuration guide](/getting-started/configuration) describes the corresponding builder options and CDI setup.
 
 `ratchet.execution.progress-flush-interval-ms` sets the delay before Ratchet saves
 reported progress. Its environment variable is `RATCHET_EXECUTION_PROGRESS_FLUSH_INTERVAL_MS`.

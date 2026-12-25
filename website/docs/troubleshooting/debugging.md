@@ -10,7 +10,7 @@ This guide covers practical techniques for understanding what your Ratchet jobs 
 
 ## Using JobContext.logger()
 
-Every job has access to a `JobContext` that provides a job-scoped logger. The default logger writes to the runtime logging backend and publishes `JobLogLine` events. If your application observes and persists those events, the entries can be stored in `scheduler_job_log`, producing a structured execution trace tied to each job ID.
+Use `JobContext.current().logger()` to write to the runtime backend. Turn on [log persistence](../advanced/custom-logging.md#log-persistence) to keep a trace for each job.
 
 ```java
 @ApplicationScoped
@@ -38,30 +38,10 @@ public class DataImportService {
 
 ### Querying job logs
 
-If your application persists `JobLogLine` events, you can retrieve them after a job runs:
+With `ratchet.logs.save-enabled=true`, read the first 100 lines through the query service. The writer runs asynchronously, so the last lines may appear after completion.
 
-```sql
--- Get all log entries for a specific job, ordered chronologically
-SELECT ts, level, message
-FROM scheduler_job_log
-WHERE job_id = '01902c4e-c4f3-7b8a-9d3e-fedcba987654'
-ORDER BY ts ASC;
-```
-
-```sql
--- Find jobs that logged errors in the last hour. A job may already have terminated
--- (its scheduler_job_queue row deleted), so LEFT JOIN the queue and fall back to the
--- cold scheduler_job terminal columns for status/error.
-SELECT DISTINCT jl.job_id,
-       COALESCE(q.status, j.terminal_status) AS status,
-       COALESCE(q.last_error, j.terminal_error) AS last_error,
-       jl.message
-FROM scheduler_job_log jl
-JOIN scheduler_job j ON j.job_id = jl.job_id
-LEFT JOIN scheduler_job_queue q ON q.job_id = jl.job_id
-WHERE jl.level = 'ERROR'
-  AND jl.ts >= NOW() - INTERVAL '1 hour'
-ORDER BY jl.ts DESC;
+```java
+var page = queries.getJobLogs(jobId, 100, 0);
 ```
 
 ### Using job parameters for debug context

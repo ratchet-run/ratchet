@@ -69,7 +69,6 @@ import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.JobAuthorizationPolicy;
 import run.ratchet.spi.JobInvocation;
 import run.ratchet.spi.JobLogger;
-import run.ratchet.spi.JobLoggerContext;
 import run.ratchet.spi.JobLoggerFactory;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.PayloadSerializer;
@@ -133,7 +132,6 @@ public class JobTask implements Callable<Void> {
   private final RetryPolicy retryPolicy;
   private final ResilienceStrategy resilienceStrategy;
   private final ErrorSanitizer errorSanitizer;
-  private final JobLoggerFactory jobLoggerFactory;
   private final ResultPersistenceStrategy resultPersistenceStrategy;
   private final JobAuthorizationPolicy authorizationPolicy;
   private final AfterCommitRegistrar afterCommitRegistrar;
@@ -188,7 +186,6 @@ public class JobTask implements Callable<Void> {
     this.retryPolicy = null;
     this.resilienceStrategy = null;
     this.errorSanitizer = null;
-    this.jobLoggerFactory = null;
     this.resultPersistenceStrategy = null;
     this.authorizationPolicy = null;
     this.afterCommitRegistrar = null;
@@ -245,7 +242,6 @@ public class JobTask implements Callable<Void> {
     this.retryPolicy = retryPolicy;
     this.resilienceStrategy = resilienceStrategy;
     this.errorSanitizer = errorSanitizer;
-    this.jobLoggerFactory = jobLoggerFactory;
     this.resultPersistenceStrategy = resultPersistenceStrategy;
     this.authorizationPolicy = authorizationPolicy;
     this.afterCommitRegistrar = afterCommitRegistrar;
@@ -263,7 +259,8 @@ public class JobTask implements Callable<Void> {
             payloadSerializer,
             observabilityFacade,
             clock,
-            errorSanitizer);
+            errorSanitizer,
+            jobLoggerFactory);
   }
 
   /**
@@ -381,15 +378,7 @@ public class JobTask implements Callable<Void> {
       if (workerInterrupted) Thread.currentThread().interrupt();
       return null;
     }
-    JobLogger logger =
-        jobLoggerFactory.create(
-            new JobLoggerContext(
-                jobId,
-                jobEntity.getPublicJobType(),
-                jobEntity.getPriority(),
-                nodeId,
-                jobEntity.getCallerPrincipal(),
-                jobEntity.getParams()));
+    JobLogger logger = callbackInvoker.createLogger(jobEntity, nodeId);
     JobType jobType = jobEntity.getPublicJobType();
     Serializable deserializedSignalPayload;
     try {

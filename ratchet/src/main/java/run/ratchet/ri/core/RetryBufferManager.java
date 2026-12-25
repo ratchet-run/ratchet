@@ -39,6 +39,7 @@ import run.ratchet.ri.core.internal.LifecycleCallbackInvoker;
 import run.ratchet.ri.core.internal.PostExecutionHandler;
 import run.ratchet.ri.core.internal.PreExecutionValidator;
 import run.ratchet.spi.ErrorSanitizer;
+import run.ratchet.spi.JobLoggerFactory;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.JobEntity;
@@ -87,6 +88,7 @@ public class RetryBufferManager {
       PayloadSerializer payloadSerializer,
       ExecutionObserver observabilityFacade,
       Clock clock,
+      JobLoggerFactory jobLoggerFactory,
       ErrorSanitizer errorSanitizer) {
     this(
         jobStateManager,
@@ -98,7 +100,8 @@ public class RetryBufferManager {
             payloadSerializer,
             observabilityFacade,
             clock,
-            errorSanitizer));
+            errorSanitizer,
+            jobLoggerFactory));
   }
 
   public RetryBufferManager(

@@ -878,6 +878,7 @@ public class PostExecutionHandler {
   public static JobEntity completionSnapshot(JobMetadata source, JobStatus status) {
     JobEntity snapshot = new JobEntity();
     snapshot.setId(source.getId());
+    snapshot.setEncryptedPayload(source.isEncryptedPayload());
     snapshot.setClaimSeq(source.getClaimSeq());
     snapshot.setVersion(source.getVersion());
     snapshot.setStatus(status);

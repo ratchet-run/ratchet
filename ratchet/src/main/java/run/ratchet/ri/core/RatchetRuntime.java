@@ -43,9 +43,12 @@ import run.ratchet.ri.core.internal.Poller;
 import run.ratchet.ri.core.internal.PollerWakeupListener;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.ExecutorProvider;
+import run.ratchet.spi.JobLoggerFactory;
+import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.SchedulerLifecycleHook;
 import run.ratchet.store.migration.SchemaInitializationException;
+import run.ratchet.store.spi.JobAuditStore;
 
 /** Framework-neutral owner of one scheduler runtime. A stopped runtime is terminal. */
 public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
@@ -79,6 +82,8 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
   private Error firstStopError;
   private volatile boolean started;
   private boolean startupAttempted;
+  private JobLogBuffer logs;
+
   private volatile Duration shutdownTimeout = Duration.ZERO;
 
   private static final Comparator<SchedulerLifecycleHook> HOOK_ORDER =
@@ -128,6 +133,15 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     this.lifecycleHooks = lifecycleHooks;
     this.releaseHook = releaseHook;
     this.beforeWorkers = beforeWorkers;
+  }
+
+  public void configureLogs(
+      JobLoggerFactory factory,
+      JobAuditStore store,
+      BatchCompletionTransaction transactions,
+      MetricsCollector metrics) {
+    if (factory instanceof DefaultJobLoggerFactory defaults)
+      logs = defaults.configure(options.maintenance(), store, transactions, metrics);
   }
 
   /** Lets the startup thread submit work as soon as the engine can serve afterStart hooks. */
@@ -206,6 +220,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
             options.recurring().batchLimit());
         if (options.events().durable()) durable.start(scheduledExecutor);
         jobExecutionCoordinator.prepareGuardedOutcomeRecovery();
+        if (logs != null) logs.start(scheduledExecutor, executorProvider::getReleaseExecutor);
         poller.init(scheduledExecutor);
         recurringScheduler.init(scheduledExecutor);
 
@@ -263,7 +278,7 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
           "Release retries are unavailable during Ratchet startup; failed releases are left to hold"
               + " expiry, start-up and stale-node clean-up, shutdown reset, and orphan recovery,"
               + " the hard-timeout watchdog writes outcomes on the scheduler instead, and periodic"
-              + " state flushes wait until the release executor can be built.",
+              + " state flushes and saved job logs wait until the release executor can be built.",
           e);
       return;
     }
@@ -333,11 +348,13 @@ public final class RatchetRuntime implements RatchetLifecycle, AutoCloseable {
     stopService("log purge timer", logPurgeTimer::stop);
     // Stop background resubmission before resetting RUNNING jobs to PENDING.
     // A failed store preflight must leave the previous node's persisted claims untouched.
+    if (logs != null) logs.beginDrain(System.nanoTime() + shutdownTimeout.toNanos());
     if (releaseClaims) {
       // Let the last poll finish dispatching before draining accepted jobs on the same budget.
       Duration remaining = awaitPollCycle(shutdownTimeout);
       stopService("job execution coordinator", () -> jobExecutionCoordinator.shutdown(remaining));
     }
+    if (logs != null) stopService("job logs", logs::stop);
     // The relay keeps passing cancels from other nodes to bodies that run during the drain.
     if (cancelRequestRelay != null) stopService("cancel request relay", cancelRequestRelay::stop);
     stopService("checkpoint flusher", jobStateFlusher::stop);

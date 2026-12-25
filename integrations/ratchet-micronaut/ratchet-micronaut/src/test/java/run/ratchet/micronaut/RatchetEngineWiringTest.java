@@ -149,6 +149,18 @@ import run.ratchet.store.spi.PartitionStore;
 class RatchetEngineWiringTest {
 
   @Test
+  void logSettingsReachEngine() {
+    try (var context =
+        TestContexts.engine(
+            Map.of("ratchet.logs.save-enabled", true, "ratchet.logs.min-level", "WARN"))) {
+      context.start();
+      var options = context.getBean(RatchetOptions.class).maintenance();
+      assertTrue(options.logSaveEnabled());
+      assertEquals("WARN", options.logMinLevel());
+    }
+  }
+
+  @Test
   void releasePoolUsesOptionsBean() throws Exception {
     try (var context = TestContexts.engine(Map.of("ratchet.worker.release-threads", 4))) {
       context.start();

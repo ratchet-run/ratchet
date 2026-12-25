@@ -79,6 +79,8 @@ import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobLogEntity;
+import run.ratchet.store.entity.JobLogEntity.LogLevel;
 import run.ratchet.store.entity.JobMetadata;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.query.JobQueryCursor;
@@ -252,6 +254,8 @@ class DefaultJobQueryServiceTest {
   void pageLimitBoundaryIsAcceptedForAllListings() {
     service.findJobs(null, 1000, 0);
     service.getExecutionHistory(UUID.randomUUID(), 1000, 0);
+    service.getJobLogs(UUID.randomUUID(), 1000, 0);
+    verify(executionStore).findLogsByJobId(any(), eq(1001), eq(0));
     service.getRecurringMasters(1000, 0);
     verify(queryStore).searchStoredJobs(any(), eq(1000), eq(0));
     verify(executionStore).findExecutionsByJobId(any(), eq(1000), eq(0));
@@ -859,6 +863,10 @@ class DefaultJobQueryServiceTest {
 
     Optional<JobDetail> result = service.getJobDetail(jobId);
 
+    var logs = service.getJobLogs(jobId, 5, 2);
+    assertTrue(logs.items().isEmpty());
+    assertEquals(0, logs.totalCount());
+    verify(executionStore, never()).findLogsByJobId(eq(jobId), eq(6), eq(2));
     assertTrue(result.isEmpty(), "getJobDetail should return empty when checkRead denies access");
   }
 
@@ -1100,6 +1108,129 @@ class DefaultJobQueryServiceTest {
     assertEquals(
         "hunter2", params.get("password"), "params must be raw when masking is off (default)");
     assertEquals("db", params.get("host"));
+  }
+
+  @Test
+  void masksLogContextOncePerPageAndLeavesMessagesAlone() {
+    UUID jobId = UUID.randomUUID();
+    var properties = Mockito.mock(JobPropertyStore.class);
+    when(properties.getPropertiesByPrefix(jobId, "")).thenReturn(Map.of("private", "channel"));
+    var mdc =
+        Map.<String, Object>of(
+            "channel", "secret", "items", List.of(Map.of("channel", "nested", "keep", "ok")));
+    var first = new JobLogEntity(jobId, Instant.EPOCH, LogLevel.INFO, "secret", mdc);
+    var second = new JobLogEntity(jobId, Instant.EPOCH, LogLevel.INFO, "next", mdc);
+    when(executionStore.findLogsByJobId(jobId, 3, 0)).thenReturn(List.of(first, second));
+    PayloadMaskingPolicyHolder.set(
+        new PayloadMaskingPolicy() {
+          @Override
+          public boolean isSensitiveField(String name) {
+            return false;
+          }
+
+          @Override
+          public boolean isSensitiveField(String name, MaskingContext context) {
+            return name.equals(context.jobProperties().get("private"));
+          }
+        });
+    try {
+      DefaultJobQueryService masking =
+          new DefaultJobQueryService(
+              queryStore,
+              crudStore,
+              analyticsStore,
+              executionStore,
+              recurringJobStore,
+              authPolicy,
+              principalProvider,
+              FIXED_CLOCK,
+              RatchetOptions.builder().security(s -> s.maskPayloads(true)).build(),
+              properties,
+              null,
+              null);
+
+      var items = masking.getJobLogs(jobId, 2, 0).items();
+      assertEquals(2, items.size());
+      assertEquals("secret", items.get(0).message());
+      for (var item : items) {
+        assertEquals("***REDACTED***", item.mdc().get("channel"));
+        assertEquals(
+            List.of(Map.of("channel", "***REDACTED***", "keep", "ok")), item.mdc().get("items"));
+      }
+      verify(properties).getPropertiesByPrefix(jobId, "");
+      assertEquals(mdc, service.getJobLogs(jobId, 2, 0).items().get(0).mdc());
+    } finally {
+      PayloadMaskingPolicyHolder.set(null);
+    }
+  }
+
+  @Test
+  void throwingPolicyRedactsOnlyTheAffectedLogContext() {
+    UUID jobId = UUID.randomUUID();
+    var first =
+        new JobLogEntity(jobId, Instant.EPOCH, LogLevel.INFO, "first", Map.of("bad", "secret"));
+    var second =
+        new JobLogEntity(jobId, Instant.EPOCH, LogLevel.INFO, "next", Map.of("keep", "ok"));
+    when(executionStore.findLogsByJobId(jobId, 3, 0)).thenReturn(List.of(first, second));
+    PayloadMaskingPolicyHolder.set(
+        name -> {
+          if (name.equals("bad")) throw new IllegalStateException();
+          return false;
+        });
+    try {
+      DefaultJobQueryService masking =
+          new DefaultJobQueryService(
+              queryStore,
+              crudStore,
+              analyticsStore,
+              executionStore,
+              recurringJobStore,
+              authPolicy,
+              principalProvider,
+              FIXED_CLOCK,
+              RatchetOptions.builder().security(s -> s.maskPayloads(true)).build(),
+              null,
+              null,
+              null);
+      var items = masking.getJobLogs(jobId, 2, 0).items();
+      assertEquals(2, items.size());
+      assertEquals("first", items.get(0).message());
+      assertEquals(Map.of("ratchet.context", "***REDACTED***"), items.get(0).mdc());
+      assertEquals(second.getMdc(), items.get(1).mdc());
+    } finally {
+      PayloadMaskingPolicyHolder.set(null);
+    }
+  }
+
+  @Test
+  void readsOneExtraLineForPagination() {
+    UUID id = UUID.randomUUID();
+    var first = new JobLogEntity(id, Instant.EPOCH, LogLevel.WARN, "first", Map.of("key", "value"));
+    var second = new JobLogEntity(id, Instant.EPOCH, LogLevel.ERROR, "second");
+    when(executionStore.findLogsByJobId(id, 2, 3)).thenReturn(List.of(first, second));
+    var page = service.getJobLogs(id, 1, 3);
+    assertTrue(page.hasMore());
+    assertEquals(1, page.items().size());
+    assertEquals("first", page.items().get(0).message());
+    assertEquals("value", page.items().get(0).mdc().get("key"));
+    assertThrows(IllegalArgumentException.class, () -> service.getJobLogs(id, 1001, 0));
+    assertThrows(IllegalArgumentException.class, () -> service.getJobLogs(id, 1, -1));
+  }
+
+  @Test
+  void missingLogStoreReturnsEmptyPage() {
+    var coreOnly =
+        new DefaultJobQueryService(
+            queryStore,
+            crudStore,
+            analyticsStore,
+            null,
+            recurringJobStore,
+            authPolicy,
+            principalProvider,
+            FIXED_CLOCK);
+    UUID id = UUID.randomUUID();
+    assertEquals(coreOnly.getExecutionHistory(id, 2, 3), coreOnly.getJobLogs(id, 2, 3));
   }
 
   @Test

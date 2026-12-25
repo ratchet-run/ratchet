@@ -29,6 +29,7 @@ import org.springframework.core.env.Environment;
 import run.ratchet.api.RatchetOptions;
 import run.ratchet.ri.cdi.RecurringMethodInvoker;
 import run.ratchet.ri.cdi.StandaloneExecutorProvider;
+import run.ratchet.ri.core.BatchCompletionTransaction;
 import run.ratchet.ri.core.BatchService;
 import run.ratchet.ri.core.DrainController;
 import run.ratchet.ri.core.JobArchivingService;
@@ -78,6 +79,7 @@ import run.ratchet.spi.ErrorSanitizer;
 import run.ratchet.spi.ExecutionTuningProvider;
 import run.ratchet.spi.ExecutorProvider;
 import run.ratchet.spi.InvocationSubmissionService;
+import run.ratchet.spi.JobLoggerFactory;
 import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.PayloadSerializer;
@@ -104,6 +106,7 @@ class RatchetRuntimeConfiguration {
       PayloadSerializer payloadSerializer,
       ExecutionObserver observabilityFacade,
       Clock clock,
+      JobLoggerFactory jobLoggerFactory,
       ErrorSanitizer errorSanitizer) {
     return new RetryBufferManager(
         jobStateManager,
@@ -115,7 +118,8 @@ class RatchetRuntimeConfiguration {
             payloadSerializer,
             observabilityFacade,
             clock,
-            errorSanitizer));
+            errorSanitizer,
+            jobLoggerFactory));
   }
 
   @Bean(destroyMethod = "")
@@ -281,6 +285,7 @@ class RatchetRuntimeConfiguration {
       JobPayloadInvoker payloadInvoker,
       PayloadSerializer payloadSerializer,
       ExecutionObserver observabilityFacade,
+      JobLoggerFactory jobLoggerFactory,
       ErrorSanitizer errorSanitizer,
       ObjectProvider<SystemJobCancellation> cancellation,
       WorkflowScheduler workflows,
@@ -299,7 +304,8 @@ class RatchetRuntimeConfiguration {
                     payloadSerializer,
                     observabilityFacade,
                     clock,
-                    errorSanitizer)
+                    errorSanitizer,
+                    jobLoggerFactory)
                 ::invokeOnFailureInJobContext,
             errorSanitizer,
             options.node().maxCrashRedeliveries(),
@@ -316,6 +322,10 @@ class RatchetRuntimeConfiguration {
   @Bean(destroyMethod = "")
   @ConditionalOnMissingBean
   RatchetRuntime ratchetRuntime(
+      JobLoggerFactory loggers,
+      JobStore logStore,
+      BatchCompletionTransaction logTransactions,
+      MetricsCollector logMetrics,
       Poller poller,
       RecurringScheduler recurring,
       OrphanRecoveryTimer orphanRecovery,
@@ -368,6 +378,11 @@ class RatchetRuntimeConfiguration {
                   executor.getScheduledExecutor(), "Ratchet scheduled executor must not be null");
               discovery.register();
             });
+    runtime.configureLogs(
+        loggers,
+        logStore.capability(JobAuditStore.class).orElse(null),
+        logTransactions,
+        logMetrics);
     runtime.setShutdownTimeout(properties.getShutdownTimeout());
     return runtime;
   }

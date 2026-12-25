@@ -80,8 +80,7 @@ class JobTaskAuthorizationTest {
   private static final String OWNER_PRINCIPAL = "alice";
 
   private final ClassPolicy classPolicy = className -> true;
-  private final JobLoggerFactory loggerFactory =
-      ctx -> new JBossLoggingJobLogger(ctx.jobId(), null);
+  private final JobLoggerFactory loggerFactory = ctx -> new JBossLoggingJobLogger(ctx.jobId());
 
   @Mock private JobStore jobStore;
   @Mock private ResourcePermitService resourcePermitService;

@@ -38,6 +38,7 @@ import run.ratchet.ri.cdi.RatchetProducer;
 import run.ratchet.ri.cdi.RecurringJobProcessor;
 import run.ratchet.ri.cdi.SpiBindingLogger;
 import run.ratchet.ri.cdi.internal.EngineRegistry.Claim;
+import run.ratchet.ri.core.BatchCompletionTransaction;
 import run.ratchet.ri.core.DefaultJobCreationService.StartGate;
 import run.ratchet.ri.core.DrainController;
 import run.ratchet.ri.core.JobArchivingService;
@@ -58,8 +59,11 @@ import run.ratchet.ri.core.internal.PollerWakeupListener;
 import run.ratchet.ri.security.CallerPrincipalResolution;
 import run.ratchet.spi.ClusterCoordinator;
 import run.ratchet.spi.ExecutorProvider;
+import run.ratchet.spi.JobLoggerFactory;
+import run.ratchet.spi.MetricsCollector;
 import run.ratchet.spi.NodeIdentityProvider;
 import run.ratchet.spi.SchedulerLifecycleHook;
+import run.ratchet.store.spi.JobAuditStore;
 
 /** CDI lifecycle adapter for the shared scheduler runtime. */
 @ApplicationScoped
@@ -84,6 +88,16 @@ public class DefaultRatchetLifecycle implements RatchetLifecycle {
   @Inject PayloadMaskingPolicyInstaller masking;
   @Inject SpiBindingLogger bindings;
   @Inject StartupReadiness readiness;
+
+  @Inject
+  void configureLogs(
+      JobLoggerFactory factory,
+      Instance<JobAuditStore> stores,
+      BatchCompletionTransaction transactions,
+      MetricsCollector metrics) {
+    ((RatchetRuntime) runtime)
+        .configureLogs(factory, stores.isResolvable() ? stores.get() : null, transactions, metrics);
+  }
 
   enum State {
     NEW,

@@ -29,6 +29,9 @@ import run.ratchet.api.internal.CheckpointBindings;
 import run.ratchet.api.internal.ProgressBindings;
 import run.ratchet.ri.payload.RuntimeArguments;
 import run.ratchet.spi.ErrorSanitizer;
+import run.ratchet.spi.JobLogger;
+import run.ratchet.spi.JobLoggerContext;
+import run.ratchet.spi.JobLoggerFactory;
 import run.ratchet.spi.PayloadSerializer;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobPayload;
@@ -42,6 +45,7 @@ public final class LifecycleCallbackInvoker {
   private final PayloadSerializer payloadSerializer;
   private final ExecutionObserver observabilityFacade;
   private final Clock clock;
+  private final JobLoggerFactory jobLoggerFactory;
   private final ErrorSanitizer errorSanitizer;
 
   public LifecycleCallbackInvoker(
@@ -50,13 +54,27 @@ public final class LifecycleCallbackInvoker {
       PayloadSerializer payloadSerializer,
       ExecutionObserver observabilityFacade,
       Clock clock,
-      ErrorSanitizer errorSanitizer) {
+      ErrorSanitizer errorSanitizer,
+      JobLoggerFactory jobLoggerFactory) {
+    this.jobLoggerFactory = jobLoggerFactory;
     this.validationFacade = validationFacade;
     this.payloadInvoker = payloadInvoker;
     this.payloadSerializer = payloadSerializer;
     this.observabilityFacade = observabilityFacade;
     this.clock = clock;
     this.errorSanitizer = errorSanitizer;
+  }
+
+  JobLogger createLogger(JobEntity job, String nodeId) {
+    return jobLoggerFactory.create(
+        new JobLoggerContext(
+            job.getId(),
+            job.getPublicJobType(),
+            job.getPriority(),
+            nodeId,
+            job.getCallerPrincipal(),
+            job.getParams(),
+            job.isEncryptedPayload()));
   }
 
   public void invokeOnSuccess(JobEntity job) {
@@ -200,8 +218,22 @@ public final class LifecycleCallbackInvoker {
       return;
     }
     try {
+      JobLogger logger;
+      try {
+        logger = createLogger(job, job.getPickedBy());
+      } catch (Throwable error) {
+        log.warnf(
+            "Cannot create failure callback logger for job %s (%s)",
+            job.getId(), error.getClass().getName());
+        logger = JobMdcContext.NoOpJobLogger.INSTANCE;
+      }
       JobMdcContext.bindJobContext(
-          job.getId(), job.getParams(), job.getPickedBy(), job.getCallerPrincipal());
+          job.getId(),
+          logger,
+          job.getParams(),
+          job.getPickedBy(),
+          job.getCallerPrincipal(),
+          job.getPublicJobType() == null ? null : job.getPublicJobType().name());
       invokeOnFailure(job, failure);
     } finally {
       JobMdcContext.clear();

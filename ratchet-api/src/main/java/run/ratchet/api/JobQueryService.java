@@ -108,6 +108,17 @@ public interface JobQueryService {
   JobPage<ExecutionHistorySummary> getExecutionHistory(UUID jobId, int limit, int offset);
 
   /**
+   * Returns saved lines by time and then log id. A denied read or missing audit store gives an
+   * empty page. Use hasMore to continue. The total is -1 when unknown.
+   *
+   * <p>When maskPayloads is on, the payload policy masks sensitive fields in the diagnostic context
+   * (MDC), including nested fields. Messages are free text and are never masked.
+   *
+   * @throws IllegalArgumentException if limit is outside 1 to 1000 or offset is negative
+   */
+  JobPage<JobLogEntry> getJobLogs(UUID jobId, int limit, int offset);
+
+  /**
    * Returns a point-in-time snapshot of queue health metrics.
    *
    * <p>The snapshot aggregates counts from the backing store as best-effort reads and is not
