@@ -18,6 +18,7 @@ package run.ratchet.store.oracle;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -82,7 +83,7 @@ class OracleBusinessKeyReservationsTest {
     OracleBusinessKeyReservations reservations =
         new OracleBusinessKeyReservations(new OracleStoreContext(em, null));
 
-    reservations.deleteReservationsByOwners(List.of());
+    reservations.deleteReservationsByOwners(List.of(), OWNER_TABLE_QUEUE);
 
     assertEquals(0, nativeQueries.get());
   }
@@ -126,12 +127,15 @@ class OracleBusinessKeyReservationsTest {
     OracleBusinessKeyReservations reservations =
         new OracleBusinessKeyReservations(new OracleStoreContext(em, null));
 
-    reservations.deleteReservationsByOwners(List.of(first, second));
+    reservations.deleteReservationsByOwners(List.of(first, second), OWNER_TABLE_QUEUE);
 
     assertEquals(
-        "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN (?,?)", sql.get(0));
+        "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN (?,?) AND owner_table"
+            + " = ?",
+        sql.get(0));
     assertArrayEquals(UuidRawConverter.toBytes(first), (byte[]) boundValues.get(0));
     assertArrayEquals(UuidRawConverter.toBytes(second), (byte[]) boundValues.get(1));
+    assertEquals("QUEUE", boundValues.get(2));
     assertEquals(1, executeUpdates.get());
   }
 

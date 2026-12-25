@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.postgresql;
 
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_RECURRING;
+
 import jakarta.persistence.Query;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -160,7 +162,7 @@ final class PostgresqlRecurringJobOperations extends SqlRecurringJobOperations {
     }
     archiveQ.executeUpdate();
 
-    reservations.deleteReservationsByOwners(ids);
+    reservations.deleteReservationsByOwners(ids, OWNER_TABLE_RECURRING);
 
     // scheduler_job_tag.job_id is polymorphic since fk_job_tag_job was dropped; cancel must
     // delete recurring master tag rows explicitly so they don't outlive the master row.

@@ -65,6 +65,7 @@ public final class MicrometerMetricTagPolicy {
             "CHAIN_STEP",
             "WORKFLOW_BRANCH",
             "WORKFLOW_JOIN")
+        .allowValues("kind", "checkpoint", "progress")
         .allowValues("gate_status", "DRAINING", "RATE_LIMITED", "NO_PERMITS")
         .allowValues("source", "job_submit", "cluster_listener")
         .allowValues("transport", "jms", "none", "postgresql", "hazelcast", "infinispan")

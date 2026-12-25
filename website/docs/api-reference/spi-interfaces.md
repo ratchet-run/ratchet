@@ -759,6 +759,7 @@ This interface is marked `@Incubating` and may change. Additional lifecycle call
 | Claim and admission | `claimTransientFailure(String)`, `jobsClaimed(String, int)`, `gateRejected(String, String)`, `recurringRunSkipped(UUID)` |
 | Wakeups and routing | `localWakeup(String)`, `executionTargetFallback(String, String)`, `clusterWakeupPublished(String, String)`, `clusterWakeupReceived(String, String)` |
 | Callbacks and signals | `callbackFailed(UUID, JobType, Throwable, int)`, `signalWaiting(UUID, JobType, String)`, `signalDelivered(UUID, JobType, String, SignalDecision.Outcome)`, `signalTimedOut(UUID, JobType, String)`, `signalCancelled(UUID, JobType, String)` |
+| Final state | `finalStateWriteLost(String)` |
 | Store health | `storeOperation(String, String, String, long)` |
 | Circuit breakers | `pollerBreakerState(String, String)`, `circuitBreakerState(String, String, String)` |
 | Payload encryption | `encryptionIntegrityViolation(UUID, String)`, `encryptionEnvelopeVersionSkew(UUID, int, int)` |

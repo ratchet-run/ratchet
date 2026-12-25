@@ -208,7 +208,7 @@ public final class SqlNodeLockOperations implements SqlOperations.NodeLocks {
         int end = offset + Math.min(chunkSize, ids.size() - offset);
         String heldSql =
             "SELECT held_by_node FROM scheduler_business_key_reservation"
-                + " WHERE held_until IS NOT NULL AND ";
+                + " WHERE owner_table = 'QUEUE' AND held_until IS NOT NULL AND ";
         var heldQuery =
             nodeIdsQuery(
                 heldSql,

@@ -16,6 +16,7 @@
 package run.ratchet.store.sqlserver;
 
 import static run.ratchet.store.sqlserver.SqlserverBusinessKeyReservations.DELETE_RESERVATIONS_CHUNK_SIZE;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 
 import jakarta.persistence.Query;
 import java.util.ArrayList;
@@ -182,7 +183,7 @@ final class SqlserverCancelJobsByTag {
       cancelled += updated;
     }
 
-    reservations.deleteReservationsByOwners(ids);
+    reservations.deleteReservationsByOwners(ids, OWNER_TABLE_QUEUE);
     return cancelled;
   }
 

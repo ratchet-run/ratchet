@@ -15,6 +15,9 @@
  */
 package run.ratchet.tck.store;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.EntityTransaction;
@@ -28,6 +31,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -40,6 +44,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.stream.Collectors;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
@@ -67,6 +72,7 @@ import run.ratchet.store.spi.ResourcePermitStore;
 import run.ratchet.store.spi.SignalStore;
 import run.ratchet.store.spi.TransactionalCompletionStore;
 import run.ratchet.store.spi.WorkflowConditionStore;
+import run.ratchet.tck.store.AbstractArchiveStoreContract.ArchiveField;
 
 /**
  * Shared Testcontainers + JPA fixture for store TCK suites.
@@ -263,6 +269,29 @@ public abstract class JpaContainerFixture implements JobStoreContractFixture {
     return storeProxy;
   }
 
+  public static String archiveColumn(ArchiveField field) {
+    return switch (field) {
+      case BACKOFF_POLICY -> "backoff_policy";
+      case JOB_TYPE -> "job_type";
+      case STATUS -> "terminal_status";
+    };
+  }
+
+  public static String archiveSqlNames(ArchiveField field) {
+    Enum<?>[] values =
+        switch (field) {
+          case BACKOFF_POLICY -> BackoffPolicy.values();
+          case JOB_TYPE -> JobExecutionType.values();
+          case STATUS ->
+              Arrays.stream(JobStatus.values())
+                  .filter(JobStatus::isTerminal)
+                  .toArray(JobStatus[]::new);
+        };
+    return Arrays.stream(values)
+        .map(value -> "'" + value.name() + "'")
+        .collect(Collectors.joining(","));
+  }
+
   /** Runs a single-value query on the current thread's transaction and returns it as a long. */
   public final long currentSessionId(String sql) {
     Object result = threadEm.get().createNativeQuery(sql).getSingleResult();
@@ -287,6 +316,25 @@ public abstract class JpaContainerFixture implements JobStoreContractFixture {
       runInTransaction(work);
     } finally {
       threadEm.set(previous);
+    }
+  }
+
+  public final void assertRecurringReservationHasNoHold(String key) throws SQLException {
+    String sql =
+        """
+        SELECT held_until, held_by_node, held_claim_seq
+        FROM scheduler_business_key_reservation
+        WHERE business_key = ? AND owner_table = 'RECURRING'
+        """;
+    try (var connection = openConnection();
+        var query = connection.prepareStatement(sql)) {
+      query.setString(1, key);
+      try (var row = query.executeQuery()) {
+        assertTrue(row.next(), "Missing recurring reservation");
+        assertNull(row.getObject(1), "held_until");
+        assertNull(row.getObject(2), "held_by_node");
+        assertNull(row.getObject(3), "held_claim_seq");
+      }
     }
   }
 

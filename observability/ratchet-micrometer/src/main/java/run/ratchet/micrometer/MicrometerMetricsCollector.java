@@ -51,6 +51,7 @@ import run.ratchet.spi.MetricsCollector;
  *   <li>{@code ratchet.batch.succeeded} and {@code ratchet.batch.failed} — child counters
  *   <li>{@code ratchet.batch.elapsed} and {@code ratchet.batch.child.run} — timers
  *   <li>{@code ratchet.jobs.duration} — timer, tagged by type
+ *   <li>{@code ratchet.store.final.state.lost} — counter, tagged by kind
  *   <li>{@code ratchet.store.finalization.retries} — counter, tagged by type
  *   <li>{@code ratchet.store.finalization.minimal_success} — counter, tagged by type
  *   <li>{@code ratchet.store.finalization.stuck} — counter, tagged by type
@@ -220,6 +221,12 @@ public class MicrometerMetricsCollector implements MetricsCollector {
       return;
     }
     counter("ratchet.store.finalization.stuck", "type", type.name()).increment();
+  }
+
+  @Override
+  public void finalStateWriteLost(String kind) {
+    if (registry != null)
+      counter("ratchet.store.final.state.lost", "kind", tag("kind", kind)).increment();
   }
 
   @Override

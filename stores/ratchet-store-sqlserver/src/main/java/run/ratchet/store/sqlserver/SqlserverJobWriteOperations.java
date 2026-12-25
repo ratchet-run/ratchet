@@ -15,6 +15,7 @@
  */
 package run.ratchet.store.sqlserver;
 
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 import static run.ratchet.store.util.JobWriteSupport.assignIdIfMissing;
 import static run.ratchet.store.util.JobWriteSupport.checkHotField;
 
@@ -685,7 +686,7 @@ final class SqlserverJobWriteOperations extends SqlJobInsert {
       SqlExecutionHistory.acceptCancellation(
           ctx, SqlDialectCodec.SQLSERVER, id, canceledClaimSeq, (String) hot[2]);
     }
-    reservations.deleteReservationByOwner(id);
+    reservations.deleteReservationByOwner(id, OWNER_TABLE_QUEUE);
     incoming.setVersion(expectedVersion + 1);
     incoming.setTerminalStatus(incoming.getStatus());
   }

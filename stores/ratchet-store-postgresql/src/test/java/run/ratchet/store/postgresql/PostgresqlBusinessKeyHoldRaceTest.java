@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.postgresql;
 
+import java.time.Duration;
+import run.ratchet.tck.store.JdbcLockWait;
 import run.ratchet.tck.store.JpaContainerFixture;
 import run.ratchet.tck.store.sql.AbstractSqlBusinessKeyHoldRaceTest;
 
@@ -25,5 +27,20 @@ class PostgresqlBusinessKeyHoldRaceTest extends AbstractSqlBusinessKeyHoldRaceTe
   @Override
   protected JpaContainerFixture fixture() {
     return fixture;
+  }
+
+  @Override
+  protected long sessionId() {
+    return fixture.currentSessionId("SELECT pg_backend_pid()");
+  }
+
+  @Override
+  protected boolean awaitBlockedSession(long waiter, long holder, Duration timeout) {
+    return JdbcLockWait.awaitBlockedSession(
+        fixture::openConnection,
+        "SELECT COUNT(*) FROM pg_stat_activity WHERE pid = ? AND ? = ANY (pg_blocking_pids(pid))",
+        timeout,
+        Math.toIntExact(waiter),
+        Math.toIntExact(holder));
   }
 }

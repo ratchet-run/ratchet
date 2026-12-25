@@ -121,7 +121,9 @@ short a store call that hangs.
 `ratchet.execution.checkpoint-flush-interval-ms` sets the delay in milliseconds before
 Ratchet flushes committed checkpoints. It must be positive. The default is `1000`.
 Set `RATCHET_EXECUTION_CHECKPOINT_FLUSH_INTERVAL_MS` to change it through the environment.
-Ratchet coalesces writes for each job and tries to flush once more before its attempt ends.
+Ratchet coalesces writes for each job. The worker can retry a final save twice on
+transient store failures. An interrupted worker or the watchdog tries once without waiting.
+Shutdown tries the checkpoint once and skips progress.
 A crash or hard interrupt can lose up to one interval of checkpoints. An idle node
 schedules no flush and makes no checkpoint queries.
 

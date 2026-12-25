@@ -16,6 +16,7 @@
 package run.ratchet.store.mysql;
 
 import static run.ratchet.store.mysql.MysqlBusinessKeyReservations.DELETE_RESERVATIONS_CHUNK_SIZE;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 
 import jakarta.persistence.Query;
 import java.util.ArrayList;
@@ -146,7 +147,7 @@ final class MysqlCancelJobsByTag {
     ctx.timedStoreOperation(
         "cancel_jobs_by_tag_reservations",
         () -> {
-          reservations.deleteReservationsByOwners(ids);
+          reservations.deleteReservationsByOwners(ids, OWNER_TABLE_QUEUE);
           return ids.size();
         },
         count -> count > 0 ? "updated" : "miss");

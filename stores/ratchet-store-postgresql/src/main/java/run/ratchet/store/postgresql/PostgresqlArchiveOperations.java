@@ -122,9 +122,9 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
           """
           SELECT c.job_id
           FROM scheduler_job c
-          WHERE c.terminal_status IS NOT NULL
+          WHERE %s
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
-              WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
+              WHERE r.owner_job_id = c.job_id AND r.owner_table = 'QUEUE' AND r.held_until IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch b WHERE b.batch_id = c.depends_on
               AND b.completion_processed = FALSE AND b.reducer IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch pb
@@ -135,7 +135,7 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
           ORDER BY c.terminated_at ASC
           LIMIT ?
           """
-              .formatted(bound.operator());
+              .formatted(SqlTerminalJobRows.ARCHIVE_CANDIDATE, bound.operator());
       List<?> rows =
           NativeQueries.create(ctx.em(), sql)
               .setParameter(1, Timestamp.from(bound.floor()))
@@ -154,9 +154,9 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
     String sql =
         """
         SELECT COUNT(*) FROM scheduler_job c
-        WHERE c.terminal_status IS NOT NULL
+        WHERE %s
             AND NOT EXISTS (SELECT 1 FROM scheduler_business_key_reservation r
-              WHERE r.owner_job_id = c.job_id AND r.held_until IS NOT NULL)
+              WHERE r.owner_job_id = c.job_id AND r.owner_table = 'QUEUE' AND r.held_until IS NOT NULL)
             AND c.terminated_at %s ?
             AND NOT EXISTS (SELECT 1 FROM scheduler_batch b WHERE b.batch_id = c.depends_on
               AND b.completion_processed = FALSE AND b.reducer IS NOT NULL)
@@ -165,7 +165,7 @@ final class PostgresqlArchiveOperations implements ArchiveStore {
               WHERE pb.partition_set_id IS NOT NULL AND ps.sealed_generation < pb.generation
                 AND (c.job_id = pb.batch_id OR (c.job_type = 'BATCH_CHILD' AND c.depends_on = pb.batch_id)))
         """
-            .formatted(bound.operator());
+            .formatted(SqlTerminalJobRows.ARCHIVE_CANDIDATE, bound.operator());
     return ctx.countByNative(sql, Timestamp.from(bound.floor()));
   }
 

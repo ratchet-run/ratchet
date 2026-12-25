@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.sql.SQLException;
 import java.time.Duration;
@@ -32,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
@@ -685,7 +687,9 @@ public abstract class AbstractBatchStoreContract implements JobStoreContractFixt
     for (int i = 0; i < threadCount; i++) {
       tasks[i] = () -> batchStore().incrementCompletedAtomic(parent.getId(), 11L);
     }
-    ConcurrentTestRunner.runAll(Duration.ofSeconds(10), tasks);
+    ConcurrentTestRunner.runAll(Duration.ofSeconds(10), tasks).stream()
+        .filter(Objects::nonNull)
+        .forEach(failure -> fail("A concurrent increment failed", failure));
 
     var batch = batchStore().findBatchById(parent.getId()).orElseThrow();
     assertEquals(threadCount * 11L, batch.getChildRunTimeMs());

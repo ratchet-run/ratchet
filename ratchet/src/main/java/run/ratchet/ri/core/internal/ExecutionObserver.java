@@ -111,6 +111,10 @@ public class ExecutionObserver {
         () -> metricsCollector.successFinalizationStuck(job.getId(), job.getPublicJobType()));
   }
 
+  public void recordFinalStateWriteLost(String kind) {
+    recordQuietly("finalStateWriteLost", () -> metricsCollector.finalStateWriteLost(kind));
+  }
+
   public void recordJobCancellation(JobEntity job) {
     // The public MetricsCollector SPI has no cancellation callback.
   }

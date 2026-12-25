@@ -34,11 +34,13 @@ import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jboss.logging.Logger;
+import run.ratchet.api.Nullable;
 
 /** One due-ordered, budgeted retry drain for a kind of store write. */
 final class RetryDrain {
   static final int MAX_ITEMS = 100;
   static final long TICK_NANOS = Duration.ofSeconds(1).toNanos();
+  private static final long PROBE_TIMEOUT_NANOS = Duration.ofSeconds(60).toNanos();
   private static final Logger log = Logger.getLogger(RetryDrain.class);
   private static final Comparator<Entry> DUE_ORDER =
       (a, b) -> {
@@ -82,6 +84,8 @@ final class RetryDrain {
     }
   }
 
+  private record Probe(long offeredAt) {}
+
   private static final class Ticket {
     final ScheduledExecutorService executor;
     final boolean timer;
@@ -116,6 +120,7 @@ final class RetryDrain {
   private final long maxRefusal;
   private final Refusal refusal;
   private Ticket armed;
+  private Probe outstandingProbe;
   private int running;
   private final int parallelism;
   private long sequence;
@@ -260,7 +265,7 @@ final class RetryDrain {
       armed = ticket;
       ticket.future =
           executor.schedule(
-              () -> tick(ticket),
+              () -> tick(ticket, null),
               Math.max(0, ticket.due - clock.getAsLong()),
               TimeUnit.NANOSECONDS);
       refusalDelay = 0;
@@ -362,6 +367,7 @@ final class RetryDrain {
 
   void startRecovery(Object owner) {
     synchronized (lock) {
+      if (recovery != Recovery.RUNNING) outstandingProbe = null;
       recoveryOwners.add(owner);
       recovery = Recovery.RUNNING;
     }
@@ -373,6 +379,7 @@ final class RetryDrain {
       recoveryOwners.remove(owner);
       if (!recoveryOwners.isEmpty()) return;
       recovery = Recovery.STOPPED;
+      outstandingProbe = null;
       while (!retained.isEmpty()) {
         Entry entry = retained.remove();
         pending.remove(entry.key, entry);
@@ -383,23 +390,41 @@ final class RetryDrain {
     notifyDropped(dropped);
   }
 
-  /** Runs one due write on the existing periodic tick after its original scheduling failed. */
-  void recoverOne() {
+  /** Runs one due write inline and offers the rest to the release executor. */
+  void recoverRetained() {
     if (Thread.currentThread().isInterrupted()) return;
-    Entry entry;
+    Entry entry = null;
     synchronized (lock) {
-      Entry next = retained.peek();
-      if (recovery != Recovery.RUNNING
-          || running >= parallelism
-          || next == null
-          || next.due - clock.getAsLong() > 0) return;
-      entry = retained.remove();
-      running++;
+      if (recovery != Recovery.RUNNING || running >= parallelism || retained.isEmpty()) return;
+      if (retained.peek().due - clock.getAsLong() <= 0) {
+        entry = retained.remove();
+        running++;
+      }
+    }
+    if (entry != null) {
+      try {
+        runEntry(entry);
+      } finally {
+        finishTick();
+      }
+    }
+    Probe probe;
+    synchronized (lock) {
+      if (retained.isEmpty() || running >= parallelism || Thread.currentThread().isInterrupted())
+        return;
+      // A managed executor can accept a probe and never run it.
+      long now = clock.getAsLong();
+      if (outstandingProbe != null && now - outstandingProbe.offeredAt() < PROBE_TIMEOUT_NANOS)
+        return;
+      probe = new Probe(now);
+      outstandingProbe = probe;
     }
     try {
-      runEntry(entry);
-    } finally {
-      finishTick();
+      scheduler.get().schedule(() -> tick(null, probe), 0, TimeUnit.NANOSECONDS);
+    } catch (RuntimeException refused) {
+      synchronized (lock) {
+        if (outstandingProbe == probe) outstandingProbe = null;
+      }
     }
   }
 
@@ -413,11 +438,29 @@ final class RetryDrain {
     notifyDropped(dropped);
   }
 
-  private void tick(Ticket ticket) {
+  private void tick(@Nullable Ticket ticket, @Nullable Probe probe) {
     synchronized (lock) {
-      if (armed != ticket) return;
-      armed = null;
-      if (running >= parallelism) return;
+      if (ticket == null) {
+        if (outstandingProbe == probe) outstandingProbe = null;
+        // Transfer ownership under the same lock that stopRecovery uses to drop entries.
+        if (recovery != Recovery.RUNNING
+            || retained.isEmpty()
+            || running >= parallelism
+            || Thread.currentThread().isInterrupted()) return;
+        // A running probe ends refusal backoff so the next batch can start immediately.
+        if (armed != null && armed.timer) cancelArmed();
+        refusalDelay = 0;
+        stoppingLogged = false;
+        while (!retained.isEmpty()) {
+          Entry entry = retained.remove();
+          entry.retained = false;
+          queue.add(entry);
+        }
+      } else {
+        if (armed != ticket) return;
+        armed = null;
+        if (running >= parallelism) return;
+      }
       running++;
       long now = clock.getAsLong();
       long lag = queue.isEmpty() ? 0 : Math.max(0, now - queue.peek().due);

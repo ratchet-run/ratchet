@@ -19,6 +19,7 @@ Ratchet provides a `MetricsCollector` SPI that receives callbacks during the job
 | Claim and admission | `claimTransientFailure`, `jobsClaimed`, `gateRejected`, `recurringRunSkipped` |
 | Wakeups and routing | `localWakeup`, `executionTargetFallback`, `clusterWakeupPublished`, `clusterWakeupReceived` |
 | Callbacks and signals | `callbackFailed`, `signalWaiting`, `signalDelivered`, `signalTimedOut`, `signalCancelled` |
+| Final state | `finalStateWriteLost` |
 | Store health | `storeOperation` |
 | Poller memory failure | `pollerClaimingStopped` |
 | Circuit breakers | `pollerBreakerState`, `circuitBreakerState` |
@@ -91,6 +92,7 @@ The Micrometer adapter publishes the following meters:
 | `ratchet.jobs.failed` | Counter | `type`, `family` | Failed attempts, classified as `TRANSIENT`, `TIMEOUT`, `VALIDATION`, `BUSINESS`, or `UNKNOWN` |
 | `ratchet.jobs.duration` | Timer | `type` | Wall-clock duration of successful attempts, and of each [successful batch](#batch-samples) |
 | `ratchet.jobs.target_missing` | Counter | `type` | Claims this node gave up because it does not have the class, method, callback or workflow condition of the job, and scans that left a finished batch open for the same reason. Counted before the job is written back, so it includes a write that is refused because another node already has the job |
+| `ratchet.store.final.state.lost` | Counter | `kind` | Failed final saves of a `checkpoint` or `progress` report. Claim fence rejections do not count. Check the warning for the job ID and cause. |
 | `ratchet.store.finalization.retries` | Counter | `type` | Store, key or workflow failures during the quick tries of a success write |
 | `ratchet.store.finalization.minimal_success` | Counter | `type` | Jobs that succeeded with a marker in place of the result, because the database refused the result value |
 | `ratchet.store.finalization.stuck` | Counter | `type` | Jobs whose body succeeded, but for which Ratchet failed twice to prepare the result, or could not confirm the success write after the quick tries. The worker keeps trying, without rerunning the body, until the write is confirmed, the claim is gone or the node stops. A job can count once for each of the two |
