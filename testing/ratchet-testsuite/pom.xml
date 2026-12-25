@@ -866,7 +866,7 @@
                                    flags="g"
                                    byline="true"/>
                     <replaceregexp file="${payara.home}/glassfish/domains/domain1/config/domain.xml"
-                                   match="\s*&lt;jvm-options&gt;-D(ratchet\.test\.db\.type|testsuite\.profile|user\.timezone)=[^&lt;]*&lt;/jvm-options&gt;"
+                                   match="\s*&lt;jvm-options&gt;-D(ratchet\.test\.db\.type|testsuite\.profile|user\.timezone|org\.glassfish\.startupThreadPolicy)=[^&lt;]*&lt;/jvm-options&gt;"
                                    replace=""
                                    flags="g"
                                    byline="true"/>
@@ -876,10 +876,13 @@
                       currently reaches Payara's adapter JVM, but that propagation is
                       adapter-specific and fragile; injecting the zone as an explicit
                       jvm-option makes the cell deterministic on non-UTC developer machines.
+
+                      Start the services on one thread, for the reason documented on the
+                      GlassFish profile.
                     -->
                     <replaceregexp file="${payara.home}/glassfish/domains/domain1/config/domain.xml"
                                    match="(\s*)&lt;/java-config&gt;"
-                                   replace="\1  &lt;jvm-options&gt;-Duser.timezone=UTC&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dratchet.test.db.type=${ratchet.test.db.type}&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dtestsuite.profile=${testsuite.profile}&lt;/jvm-options&gt;\1&lt;/java-config&gt;"
+                                   replace="\1  &lt;jvm-options&gt;-Dorg.glassfish.startupThreadPolicy=USE_NO_THREADS&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Duser.timezone=UTC&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dratchet.test.db.type=${ratchet.test.db.type}&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dtestsuite.profile=${testsuite.profile}&lt;/jvm-options&gt;\1&lt;/java-config&gt;"
                                    flags="g"
                                    byline="true"/>
                     <!--
@@ -1091,7 +1094,7 @@
                                    flags="g"
                                    byline="true"/>
                     <replaceregexp file="${payara.home}/glassfish/domains/domain1/config/domain.xml"
-                                   match="\s*&lt;jvm-options&gt;-D(ratchet\.test\.db\.type|testsuite\.profile|user\.timezone)=[^&lt;]*&lt;/jvm-options&gt;"
+                                   match="\s*&lt;jvm-options&gt;-D(ratchet\.test\.db\.type|testsuite\.profile|user\.timezone|org\.glassfish\.startupThreadPolicy)=[^&lt;]*&lt;/jvm-options&gt;"
                                    replace=""
                                    flags="g"
                                    byline="true"/>
@@ -1101,10 +1104,13 @@
                       currently reaches Payara's adapter JVM, but that propagation is
                       adapter-specific and fragile; injecting the zone as an explicit
                       jvm-option makes the cell deterministic on non-UTC developer machines.
+
+                      Start the services on one thread, for the reason documented on the
+                      GlassFish profile.
                     -->
                     <replaceregexp file="${payara.home}/glassfish/domains/domain1/config/domain.xml"
                                    match="(\s*)&lt;/java-config&gt;"
-                                   replace="\1  &lt;jvm-options&gt;-Duser.timezone=UTC&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dratchet.test.db.type=${ratchet.test.db.type}&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dtestsuite.profile=${testsuite.profile}&lt;/jvm-options&gt;\1&lt;/java-config&gt;"
+                                   replace="\1  &lt;jvm-options&gt;-Dorg.glassfish.startupThreadPolicy=USE_NO_THREADS&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Duser.timezone=UTC&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dratchet.test.db.type=${ratchet.test.db.type}&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dtestsuite.profile=${testsuite.profile}&lt;/jvm-options&gt;\1&lt;/java-config&gt;"
                                    flags="g"
                                    byline="true"/>
                     <!--
@@ -1376,7 +1382,7 @@
                       harmless duplication).
                     -->
                     <replaceregexp file="${glassfish.home}/glassfish/domains/domain1/config/domain.xml"
-                                   match="\s*&lt;jvm-options&gt;-D(ratchet\.test\.db\.type|testsuite\.profile|user\.timezone|jdk\.virtualThreadScheduler\.parallelism)=[^&lt;]*&lt;/jvm-options&gt;"
+                                   match="\s*&lt;jvm-options&gt;-D(ratchet\.test\.db\.type|testsuite\.profile|user\.timezone|jdk\.virtualThreadScheduler\.parallelism|org\.glassfish\.startupThreadPolicy)=[^&lt;]*&lt;/jvm-options&gt;"
                                    replace=""
                                    flags="g"
                                    byline="true"/>
@@ -1401,10 +1407,14 @@
                       (JEP 491 removes it); until then, widen the carrier pool to 8 so
                       the testsuite's per-execution-type virtual-thread caps (2) always
                       leave carriers free.
+
+                      Start the services on one thread. With the default of four, two
+                      startup threads can wait for each other's HK2 locks, and the server
+                      hangs before anything is deployed.
                     -->
                     <replaceregexp file="${glassfish.home}/glassfish/domains/domain1/config/domain.xml"
                                    match="(\s*)&lt;/java-config&gt;"
-                                   replace="\1  &lt;jvm-options&gt;-Duser.timezone=UTC&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dratchet.test.db.type=${ratchet.test.db.type}&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dtestsuite.profile=${testsuite.profile}&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Djdk.virtualThreadScheduler.parallelism=8&lt;/jvm-options&gt;\1&lt;/java-config&gt;"
+                                   replace="\1  &lt;jvm-options&gt;-Dorg.glassfish.startupThreadPolicy=USE_NO_THREADS&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Duser.timezone=UTC&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dratchet.test.db.type=${ratchet.test.db.type}&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Dtestsuite.profile=${testsuite.profile}&lt;/jvm-options&gt;\1  &lt;jvm-options&gt;-Djdk.virtualThreadScheduler.parallelism=8&lt;/jvm-options&gt;\1&lt;/java-config&gt;"
                                    flags="g"
                                    byline="true"/>
                   </target>
