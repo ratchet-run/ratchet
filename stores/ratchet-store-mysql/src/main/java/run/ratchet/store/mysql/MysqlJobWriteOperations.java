@@ -133,7 +133,6 @@ final class MysqlJobWriteOperations extends SqlJobInsert {
         assignIdIfMissing(job);
       }
 
-      ctx.flushBeforeNativeClear();
       // Business keys go first, as in saveInsert, so both paths lock shared keys in one order.
       executeBusinessKeyBulkInsert(jobs, nowTs);
       SqlIdempotencyKeys.reserve(ctx, jobs, nowTs, SqlDialectCodec.MYSQL);
@@ -154,10 +153,10 @@ final class MysqlJobWriteOperations extends SqlJobInsert {
           HOT_INSERT_VALUES,
           this::bindHotInsert);
       executeTerminalBackfills(jobs, nowTs);
-
-      ctx.em().clear();
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("bulk insert jobs", e);
+    } finally {
+      SqlJobBulkInsert.detach(ctx, jobs);
     }
     jobs.forEach(job -> job.setRowVersion(bornTerminal(job) ? 1 : 0));
     jobs.forEach(

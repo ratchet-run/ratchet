@@ -179,7 +179,7 @@ public abstract class AbstractJpaNativeClearContract {
         () -> assertEquals(1, store.resetOrphanJobsForNode("orphaned", 3, 500).reset()));
   }
 
-  protected final void verifyAutoFlushBefore(String nativePrefix, Runnable operation) {
+  private void verifyAutoFlushBefore(String nativePrefix, Runnable operation) {
     assertFalse(fixture().currentEntityManager().isJoinedToTransaction());
     var statements =
         capture(

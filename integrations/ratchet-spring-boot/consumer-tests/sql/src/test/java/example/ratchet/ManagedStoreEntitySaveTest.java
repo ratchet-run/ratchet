@@ -140,6 +140,24 @@ class ManagedStoreEntitySaveTest {
     assertThat(saved.getDurationMs()).isEqualTo(100L);
   }
 
+  @Test
+  void applicationEntityStaysManagedAfterBatchSubmit() {
+    var id = "batch-owner-" + UUID.randomUUID();
+    var service = context.getBean(ConsumerService.class);
+    transactions.executeWithoutResult(
+        status -> entityManager().persist(new ConsumerRecord(id, "new")));
+    transactions.executeWithoutResult(
+        status -> {
+          var owner = entityManager().find(ConsumerRecord.class, id);
+          service.submitBatch(id + "-a", id + "-b");
+          owner.setState("batch submitted");
+        });
+    transactions.executeWithoutResult(
+        status ->
+            assertThat(entityManager().find(ConsumerRecord.class, id).getState())
+                .isEqualTo("batch submitted"));
+  }
+
   private void flush() {
     entityManager().flush();
   }
