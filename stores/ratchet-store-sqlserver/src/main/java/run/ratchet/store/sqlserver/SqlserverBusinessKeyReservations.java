@@ -165,13 +165,13 @@ final class SqlserverBusinessKeyReservations extends SqlBusinessKeyReservations 
   }
 
   @Override
-  protected String deleteHoldSql(String predicate) {
-    return deleteSingleHoldSql() + " AND " + predicate;
-  }
-
-  @Override
-  protected String expiryDeleteSql(HoldExpiry expiry) {
-    return deleteHoldSql("r." + expiry.comparison());
+  protected String deleteLockedSql(String placeholders) {
+    return """
+    DELETE r FROM scheduler_business_key_reservation r
+        WITH (FORCESEEK, INDEX(pk_scheduler_business_key_reservation))
+    WHERE r.business_key IN (%s) AND r.owner_table = 'QUEUE' AND r.held_until IS NOT NULL
+    """
+        .formatted(placeholders);
   }
 
   @Override

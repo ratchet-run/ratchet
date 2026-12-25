@@ -22,16 +22,25 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.util.BusinessKeyReservations;
 
-/** Reservation ownership and hold reconciliation inside the calling store transaction. */
+/**
+ * Reservation ownership and hold reconciliation inside the calling store transaction.
+ *
+ * <p>Cancel and release lock the job before its reservation. Delete and archive lock jobs in
+ * ascending id order before checking holds by owner. Sweeps lock each page's jobs in id order, then
+ * lock holds by business key. They skip busy jobs and holds. A hold with no job row is fenced by
+ * its owner and claim. Submit reserves a key for a fresh id.
+ */
 public abstract class SqlBusinessKeyReservations {
   protected static final int OWNER_PAGE_SIZE = 500;
   private static final int EXPIRED_HOLD_PAGES = 10;
@@ -89,26 +98,56 @@ public abstract class SqlBusinessKeyReservations {
         .formatted(placeholders, predicate);
   }
 
-  protected String deleteHoldSql(String predicate) {
+  protected String deleteSingleHoldSql() {
     return """
     DELETE FROM scheduler_business_key_reservation
     WHERE business_key = ? AND owner_job_id = ? AND owner_table = 'QUEUE' AND held_claim_seq = ?
-      AND %s
+      AND held_until IS NOT NULL
+    """;
+  }
+
+  protected String deleteLockedSql(String placeholders) {
+    return """
+    DELETE FROM scheduler_business_key_reservation
+    WHERE business_key IN (%s) AND owner_table = 'QUEUE' AND held_until IS NOT NULL
     """
-        .formatted(predicate);
+        .formatted(placeholders);
   }
 
-  protected String deleteSingleHoldSql() {
-    return deleteHoldSql("held_until IS NOT NULL");
+  private String jobLockSql(String column, String placeholders, boolean skipLocked) {
+    if (codec == SqlDialectCodec.SQLSERVER) {
+      return """
+      SELECT %s FROM scheduler_job WITH (UPDLOCK, ROWLOCK, FORCESEEK, INDEX(pk_scheduler_job)%s)
+      WHERE job_id IN (%s) ORDER BY job_id
+      """
+          .formatted(column, skipLocked ? ", READPAST" : "", placeholders);
+    }
+    return """
+    SELECT %s FROM scheduler_job%s WHERE job_id IN (%s) ORDER BY job_id FOR UPDATE%s
+    """
+        .formatted(
+            column,
+            codec == SqlDialectCodec.MYSQL ? " FORCE INDEX (PRIMARY)" : "",
+            placeholders,
+            skipLocked ? " SKIP LOCKED" : "");
   }
 
-  /**
-   * A locking read of the hold's job row, bound to the job id, that {@link #releaseBusinessKeyHold}
-   * runs before it reads the hold. The release goes on whether or not the job row exists. Empty
-   * means the release does not lock the job row.
-   */
-  protected Optional<String> releaseJobLockSql() {
-    return Optional.empty();
+  private List<UUID> readJobs(String sql, List<UUID> ids) {
+    Query query = NativeQueries.create(ctx.em(), sql);
+    int index = 1;
+    for (UUID id : ids) query.setParameter(index++, codec.uuid(id));
+    List<UUID> jobs = new ArrayList<>();
+    for (Object row : query.getResultList()) jobs.add(decodeOwner.apply(row));
+    return jobs;
+  }
+
+  private List<UUID> existingJobs(List<UUID> ids) {
+    return readJobs(
+        "SELECT job_id FROM scheduler_job WHERE job_id IN (" + placeholders(ids.size()) + ")", ids);
+  }
+
+  private static String placeholders(int size) {
+    return String.join(",", Collections.nCopies(size, "?"));
   }
 
   /**
@@ -116,7 +155,7 @@ public abstract class SqlBusinessKeyReservations {
    * like {@link #deleteSingleHoldSql}. The first read that returns the row lets the delete go
    * ahead. If none returns it, the release deletes nothing. With no reads, the delete runs at once.
    */
-  protected List<String> releaseLockSql() {
+  protected List<String> releaseLockSql(boolean jobLocked) {
     return List.of();
   }
 
@@ -137,10 +176,6 @@ public abstract class SqlBusinessKeyReservations {
 
   protected String expiryLockPredicate(HoldExpiry expiry) {
     return expiry.eligible();
-  }
-
-  protected String expiryDeleteSql(HoldExpiry expiry) {
-    return deleteHoldSql(expiry.eligible());
   }
 
   public int deleteReservationByOwner(UUID ownerJobId, String ownerTable) {
@@ -197,18 +232,22 @@ public abstract class SqlBusinessKeyReservations {
         + ") AND owner_table = ?";
   }
 
+  protected String holdReservationSql() {
+    return """
+    UPDATE scheduler_business_key_reservation
+    SET held_until = ?, held_by_node = ?, held_claim_seq = ?
+    WHERE business_key = (SELECT business_key FROM scheduler_job WHERE job_id = ?)
+      AND owner_job_id = ? AND owner_table = 'QUEUE'
+    """;
+  }
+
   public final void holdReservation(UUID id, Instant until, String nodeId, long claimSeq) {
-    String sql =
-        """
-        UPDATE scheduler_business_key_reservation
-        SET held_until = ?, held_by_node = ?, held_claim_seq = ?
-        WHERE owner_job_id = ? AND owner_table = 'QUEUE'
-        """;
-    NativeQueries.create(ctx.em(), sql)
+    NativeQueries.create(ctx.em(), holdReservationSql())
         .setParameter(1, Timestamp.from(until))
         .setParameter(2, nodeId)
         .setParameter(3, claimSeq)
         .setParameter(4, codec.uuid(id))
+        .setParameter(5, codec.uuid(id))
         .executeUpdate();
   }
 
@@ -217,29 +256,32 @@ public abstract class SqlBusinessKeyReservations {
         "release_business_key_hold",
         () -> {
           try {
-            releaseJobLockSql()
-                .ifPresent(
-                    sql ->
-                        NativeQueries.create(ctx.em(), sql)
-                            .setParameter(1, codec.uuid(jobId))
-                            .getResultList());
-            // Read without locking the owner index. Lock and delete through the primary key.
-            String selectSql =
-                """
-                SELECT business_key FROM scheduler_business_key_reservation
-                WHERE owner_job_id = ? AND owner_table = 'QUEUE' AND held_claim_seq = ? AND held_until IS NOT NULL
-                """;
+            // Lock before any snapshot read so a concurrent cancel can commit its hold.
             List<?> keys =
-                NativeQueries.create(ctx.em(), selectSql)
+                NativeQueries.create(ctx.em(), jobLockSql("business_key", "?", false))
                     .setParameter(1, codec.uuid(jobId))
-                    .setParameter(2, claimSeq)
                     .getResultList();
-            if (keys.isEmpty() || !lockHoldForRelease(keys.get(0), jobId, claimSeq)) {
-              return false;
+            boolean jobLocked = !keys.isEmpty();
+            if (!jobLocked) {
+              // An orphan has no job key. Discover it without locking the owner index.
+              keys =
+                  NativeQueries.create(
+                          ctx.em(),
+                          """
+                          SELECT business_key FROM scheduler_business_key_reservation
+                          WHERE owner_job_id = ? AND owner_table = 'QUEUE'
+                            AND held_claim_seq = ? AND held_until IS NOT NULL
+                          """)
+                      .setParameter(1, codec.uuid(jobId))
+                      .setParameter(2, claimSeq)
+                      .getResultList();
             }
+            if (keys.isEmpty() || keys.get(0) == null) return false;
+            Object key = keys.get(0);
+            if (!lockHoldForRelease(key, jobId, claimSeq, jobLocked)) return false;
             String deleteSql = deleteSingleHoldSql();
             return NativeQueries.create(ctx.em(), deleteSql)
-                    .setParameter(1, keys.get(0))
+                    .setParameter(1, key)
                     .setParameter(2, codec.uuid(jobId))
                     .setParameter(3, claimSeq)
                     .executeUpdate()
@@ -251,8 +293,9 @@ public abstract class SqlBusinessKeyReservations {
         released -> released ? "deleted" : "miss");
   }
 
-  private boolean lockHoldForRelease(Object businessKey, UUID jobId, long claimSeq) {
-    List<String> reads = releaseLockSql();
+  private boolean lockHoldForRelease(
+      Object businessKey, UUID jobId, long claimSeq, boolean jobLocked) {
+    List<String> reads = releaseLockSql(jobLocked);
     if (reads.isEmpty()) {
       return true;
     }
@@ -296,8 +339,7 @@ public abstract class SqlBusinessKeyReservations {
                           .formatted(predicate));
               owners.bind(select, 1);
               List<?> keys = select.getResultList();
-              Map<String, Hold> locked = lockHolds(keys, predicate, owners.parameters());
-              deleted += deleteLocked(locked, deleteHoldSql(predicate), owners.parameters());
+              deleted += sweep(keys, predicate, owners.parameters());
             }
             return deleted;
           } catch (RuntimeException e) {
@@ -325,7 +367,6 @@ public abstract class SqlBusinessKeyReservations {
                 ORDER BY held_until, business_key %s
                 """
                     .formatted(expiry.eligible(), paging.clause);
-            String deleteSql = expiryDeleteSql(expiry);
             int deleted = 0;
             int skipped = 0;
             // Read the candidates in expiry order, one page at a time. A hold this call did not
@@ -337,8 +378,7 @@ public abstract class SqlBusinessKeyReservations {
               paging.bind(select, size, skipped);
               List<?> keys = select.getResultList();
               List<Timestamp> params = List.of(timestamp);
-              Map<String, Hold> locked = lockHolds(keys, expiryLockPredicate(expiry), params);
-              int pageDeleted = deleteLocked(locked, deleteSql, params);
+              int pageDeleted = sweep(keys, expiryLockPredicate(expiry), params);
               deleted += pageDeleted;
               skipped += keys.size() - pageDeleted;
               if (keys.size() < size) {
@@ -353,42 +393,46 @@ public abstract class SqlBusinessKeyReservations {
         count -> count > 0 ? "deleted" : "miss");
   }
 
-  private int deleteLocked(Map<String, Hold> locked, String sql, List<?> predicateParams) {
-    int deleted = 0;
-    for (String key : BusinessKeyReservations.holdDeleteOrder(new ArrayList<>(locked.keySet()))) {
-      Hold hold = locked.get(key);
-      Query delete =
-          NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, key)
-              .setParameter(2, codec.uuid(hold.ownerJobId()))
-              .setParameter(3, hold.claimSeq());
-      for (int i = 0; i < predicateParams.size(); i++) {
-        delete.setParameter(i + 4, predicateParams.get(i));
-      }
-      deleted += delete.executeUpdate();
+  private Set<UUID> busyJobs(Map<String, Hold> candidates) {
+    var ids =
+        candidates.values().stream()
+            .map(Hold::ownerJobId)
+            .distinct()
+            .sorted(Comparator.comparing(UUID::toString))
+            .toList();
+    Set<UUID> busy = new HashSet<>();
+    for (int start = 0; start < ids.size(); start += OWNER_PAGE_SIZE) {
+      var chunk = ids.subList(start, Math.min(start + OWNER_PAGE_SIZE, ids.size()));
+      // A plain read distinguishes a missing job from a skipped lock. An orphan has no job
+      // to wait for. It competes only for the same primary key, which the sweep skips if busy.
+      var present = existingJobs(chunk);
+      if (present.isEmpty()) continue;
+      busy.addAll(present);
+      busy.removeAll(readJobs(jobLockSql("job_id", placeholders(present.size()), true), present));
     }
-    return deleted;
+    return busy;
   }
 
-  private Map<String, Hold> lockHolds(List<?> keys, String predicate, List<?> predicateParams) {
-    Map<String, Hold> locked = new HashMap<>();
+  private int sweep(List<?> keys, String predicate, List<?> predicateParams) {
     Map<String, Hold> candidates = new HashMap<>();
     for (Object value : keys) {
       Object[] row = (Object[]) value;
       candidates.put(
           (String) row[0], new Hold(decodeOwner.apply(row[1]), ((Number) row[2]).longValue()));
     }
-    for (int start = 0; start < keys.size(); start += OWNER_PAGE_SIZE) {
-      List<?> chunk = keys.subList(start, Math.min(start + OWNER_PAGE_SIZE, keys.size()));
-      String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-      // Lock candidates through the primary key and skip rows another transaction holds, so a
-      // sweep never waits on a frozen or slow writer. Also check that each row is still the hold
-      // the candidate read found. A skipped hold stays for a later call.
+    Set<UUID> busy = busyJobs(candidates);
+    candidates.values().removeIf(hold -> busy.contains(hold.ownerJobId()));
+    var ordered = BusinessKeyReservations.holdDeleteOrder(new ArrayList<>(candidates.keySet()));
+    int deleted = 0;
+    for (int start = 0; start < ordered.size(); start += OWNER_PAGE_SIZE) {
+      var chunk = ordered.subList(start, Math.min(start + OWNER_PAGE_SIZE, ordered.size()));
+      String placeholders = placeholders(chunk.size());
+      List<String> locked = new ArrayList<>();
       String sql = lockHoldsSql(placeholders, predicate);
       Query query = NativeQueries.create(ctx.em(), sql);
       int parameter = 1;
-      for (Object key : chunk) {
-        query.setParameter(parameter++, ((Object[]) key)[0]);
+      for (String key : chunk) {
+        query.setParameter(parameter++, key);
       }
       for (Object value : predicateParams) {
         query.setParameter(parameter++, value);
@@ -398,11 +442,19 @@ public abstract class SqlBusinessKeyReservations {
         String key = (String) row[0];
         Hold hold = new Hold(decodeOwner.apply(row[1]), ((Number) row[2]).longValue());
         if (hold.equals(candidates.get(key))) {
-          locked.put(key, hold);
+          locked.add(key);
         }
       }
+      // The locking read checked the exact node or expiry, owner and claim. Those rows
+      // cannot change before this transaction deletes them.
+      if (!locked.isEmpty()) {
+        Query delete = NativeQueries.create(ctx.em(), deleteLockedSql(placeholders(locked.size())));
+        int index = 1;
+        for (String key : locked) delete.setParameter(index++, key);
+        deleted += delete.executeUpdate();
+      }
     }
-    return locked;
+    return deleted;
   }
 
   private record Hold(UUID ownerJobId, long claimSeq) {}
