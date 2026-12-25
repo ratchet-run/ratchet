@@ -919,7 +919,7 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
     persistBatch(parent.getId(), 2);
     JobEntity child =
         failedBatchJob(parent.getId(), JobExecutionType.BATCH_CHILD, JobPriority.NORMAL);
-    batchStore().incrementFailedAtomic(parent.getId());
+    batchStore().incrementFailedAtomic(parent.getId(), 0L);
 
     assertTrue(store().resetFailedToPending(child.getId()));
     assertEquals(JobStatus.PENDING, store().getJobStatus(child.getId()));
@@ -937,8 +937,8 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
         failedBatchJob(parent.getId(), JobExecutionType.BATCH_CHILD, JobPriority.NORMAL);
     JobEntity bulk =
         failedBatchJob(parent.getId(), JobExecutionType.BATCH_CHILD, JobPriority.NORMAL);
-    batchStore().incrementFailedAtomic(parent.getId());
-    batchStore().incrementFailedAtomic(parent.getId());
+    batchStore().incrementFailedAtomic(parent.getId(), 0L);
+    batchStore().incrementFailedAtomic(parent.getId(), 0L);
     assertTrue(store().transitionToPaused(parent.getId(), JobStatus.PENDING));
 
     assertTrue(store().resetFailedToPending(single.getId()));
@@ -966,7 +966,7 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
     persistBatch(parent.getId(), 1);
     JobEntity child =
         failedBatchJob(parent.getId(), JobExecutionType.BATCH_CHILD, JobPriority.NORMAL);
-    batchStore().incrementFailedAtomic(parent.getId());
+    batchStore().incrementFailedAtomic(parent.getId(), 0L);
     assertTrue(store().cancelJob(parent.getId()));
 
     assertFalse(store().resetFailedToPending(child.getId()));
@@ -987,7 +987,7 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
     persistBatch(parent.getId(), 1);
     JobEntity child =
         failedBatchJob(parent.getId(), JobExecutionType.BATCH_CHILD, JobPriority.NORMAL);
-    batchStore().incrementFailedAtomic(parent.getId());
+    batchStore().incrementFailedAtomic(parent.getId(), 0L);
     assertTrue(batchStore().markBatchCompleteIfReady(parent.getId()));
 
     assertFalse(store().resetFailedToPending(child.getId()));
@@ -1028,7 +1028,7 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
     persistBatch(closedParent.getId(), 1);
     JobEntity closedChild =
         failedBatchJob(closedParent.getId(), JobExecutionType.BATCH_CHILD, JobPriority.HIGH);
-    batchStore().incrementFailedAtomic(closedParent.getId());
+    batchStore().incrementFailedAtomic(closedParent.getId(), 0L);
     assertTrue(batchStore().markBatchCompleteIfReady(closedParent.getId()));
     JobEntity openParent = persist(newBatchParentJob());
     persistBatch(openParent.getId(), 3);
@@ -1036,8 +1036,8 @@ public abstract class AbstractJobRetryStoreContract implements JobStoreContractF
         failedBatchJob(openParent.getId(), JobExecutionType.BATCH_CHILD, JobPriority.NORMAL);
     JobEntity second =
         failedBatchJob(openParent.getId(), JobExecutionType.BATCH_CHILD, JobPriority.NORMAL);
-    batchStore().incrementFailedAtomic(openParent.getId());
-    batchStore().incrementFailedAtomic(openParent.getId());
+    batchStore().incrementFailedAtomic(openParent.getId(), 0L);
+    batchStore().incrementFailedAtomic(openParent.getId(), 0L);
 
     JobFilter filter =
         JobFilter.builder()

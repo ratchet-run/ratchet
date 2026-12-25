@@ -31,7 +31,6 @@ import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.BatchStore;
@@ -209,8 +208,8 @@ final class PostgresqlBatchOperations implements BatchStore {
         """
         INSERT INTO scheduler_batch
           (batch_id, total_items, completed_items, failed_items,
-           completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation, child_run_time_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (batch_id) DO UPDATE SET
           total_items = EXCLUDED.total_items,
           completed_items = EXCLUDED.completed_items,
@@ -221,9 +220,10 @@ final class PostgresqlBatchOperations implements BatchStore {
           fold_claimed_at = EXCLUDED.fold_claimed_at,
           partition_set_id = EXCLUDED.partition_set_id,
           generation = EXCLUDED.generation,
+          child_run_time_ms = EXCLUDED.child_run_time_ms,
           version = scheduler_batch.version + 1
         RETURNING batch_id, total_items, completed_items, failed_items,
-                  completion_processed, version, progress_hook, reducer, fold_claimed_at, partition_set_id, generation
+                  completion_processed, version, progress_hook, reducer, fold_claimed_at, partition_set_id, generation, child_run_time_ms
         """;
     Query query =
         NativeQueries.create(ctx.em(), sql)
@@ -238,7 +238,8 @@ final class PostgresqlBatchOperations implements BatchStore {
                 8,
                 batch.getFoldClaimedAt() == null ? null : Timestamp.from(batch.getFoldClaimedAt()))
             .setParameter(9, batch.getPartitionSetId())
-            .setParameter(10, batch.getGeneration());
+            .setParameter(10, batch.getGeneration())
+            .setParameter(11, batch.getChildRunTimeMs());
     Object row =
         NativeQueries.prepareReturning(ctx.em(), query, "scheduler_batch").getSingleResult();
     return row instanceof Object[] values ? statements.mapBatchRow(values) : batch;
@@ -252,27 +253,28 @@ final class PostgresqlBatchOperations implements BatchStore {
   }
 
   @Override
-  public BatchProgress incrementCompletedAtomic(UUID batchId) {
-    return incrementAtomic(batchId, BatchCounter.COMPLETED);
+  public BatchProgress incrementCompletedAtomic(UUID batchId, long durationMs) {
+    return incrementAtomic(batchId, BatchCounter.COMPLETED, durationMs);
   }
 
   @Override
-  public BatchProgress incrementFailedAtomic(UUID batchId) {
-    return incrementAtomic(batchId, BatchCounter.FAILED);
+  public BatchProgress incrementFailedAtomic(UUID batchId, long durationMs) {
+    return incrementAtomic(batchId, BatchCounter.FAILED, durationMs);
   }
 
-  private BatchProgress incrementAtomic(UUID batchId, BatchCounter counter) {
+  private BatchProgress incrementAtomic(UUID batchId, BatchCounter counter, long durationMs) {
     // language=PostgreSQL
     String sql =
         String.format(
             """
-            UPDATE scheduler_batch SET %1$s = %1$s + 1
+            UPDATE scheduler_batch SET %1$s = %1$s + 1, child_run_time_ms = child_run_time_ms + ?
             WHERE batch_id = ?
             RETURNING completed_items, failed_items, total_items, progress_hook
             """,
             counter.columnName());
     try {
-      Query query = NativeQueries.create(ctx.em(), sql).setParameter(1, batchId);
+      Query query =
+          NativeQueries.create(ctx.em(), sql).setParameter(1, durationMs).setParameter(2, batchId);
       Object result =
           NativeQueries.prepareReturning(ctx.em(), query, "scheduler_batch").getSingleResult();
       return mapIncrementResult(batchId, result, this::parseProgressHook);
@@ -301,63 +303,6 @@ final class PostgresqlBatchOperations implements BatchStore {
   @Override
   public boolean updateBatchTotalItems(UUID batchId, int totalItems) {
     return statements.updateBatchTotalItems(batchId, totalItems);
-  }
-
-  @Override
-  public BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics) {
-    // language=PostgreSQL
-    String sql =
-        """
-        INSERT INTO scheduler_batch_metrics
-          (batch_id, total_duration_ms, child_execution_ms, overhead_ms, child_count,
-           success_count, failure_count, started_at, completed_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (batch_id) DO UPDATE SET
-          total_duration_ms = EXCLUDED.total_duration_ms,
-          child_execution_ms = EXCLUDED.child_execution_ms,
-          overhead_ms = EXCLUDED.overhead_ms,
-          child_count = EXCLUDED.child_count,
-          success_count = EXCLUDED.success_count,
-          failure_count = EXCLUDED.failure_count,
-          started_at = EXCLUDED.started_at,
-          completed_at = EXCLUDED.completed_at,
-          version = scheduler_batch_metrics.version + 1
-        """;
-    return statements.saveNativeBatchMetrics(sql, metrics);
-  }
-
-  @Override
-  public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    return statements.findBatchMetrics(batchId);
-  }
-
-  @Override
-  public void addChildExecutionTime(UUID batchId, long durationMs) {
-    statements.addChildExecutionTime(batchId, durationMs);
-  }
-
-  @Override
-  public void finalizeBatchMetrics(UUID batchId) {
-    // language=PostgreSQL
-    String sql =
-        """
-        UPDATE scheduler_batch_metrics
-        SET completed_at = statement_timestamp(),
-            total_duration_ms = CASE WHEN started_at IS NOT NULL
-              THEN ROUND(EXTRACT(EPOCH FROM (statement_timestamp() - started_at)) * 1000)::bigint
-              ELSE NULL END,
-            overhead_ms = CASE WHEN started_at IS NOT NULL AND child_execution_ms IS NOT NULL
-              THEN ROUND(EXTRACT(EPOCH FROM (statement_timestamp() - started_at)) * 1000)::bigint
-                   - child_execution_ms
-              ELSE NULL END
-        WHERE batch_id = ? AND completed_at IS NULL
-        """;
-    statements.finalizeBatchMetrics(sql, batchId);
-  }
-
-  @Override
-  public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
-    statements.updateBatchMetricsChildCount(batchId, childCount);
   }
 
   private JobPayload parseProgressHook(Object jsonValue) {

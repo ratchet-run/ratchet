@@ -76,7 +76,6 @@ Point a JTA data source at your SQL Server instance and list the Ratchet entitie
   <class>run.ratchet.store.entity.JobEntity</class>
   <class>run.ratchet.store.entity.JobExecutionEntity</class>
   <class>run.ratchet.store.entity.ResourceLimitEntity</class>
-  <class>run.ratchet.store.entity.BatchMetricsEntity</class>
   <class>run.ratchet.store.entity.WorkflowConditionEntity</class>
   <class>run.ratchet.store.entity.ArchivedJobEntity</class>
   <class>run.ratchet.store.entity.NodeEntity</class>

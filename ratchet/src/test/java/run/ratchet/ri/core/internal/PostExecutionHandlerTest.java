@@ -820,7 +820,6 @@ class PostExecutionHandlerTest {
     order.verify(batchService).afterChildCompletion(progress);
     assertEquals(now, completed.getValue().getTimestamp());
     verify(batchService).afterChildCompletion(progress);
-    verify(batchService, never()).markChildSucceeded(any());
   }
 
   @Test
@@ -878,7 +877,6 @@ class PostExecutionHandlerTest {
     InOrder order = inOrder(jobTerminalStore, batchService);
     order.verify(jobTerminalStore).commitCompletion(any());
     order.verify(batchService).afterChildCompletion(progress);
-    verify(batchService, never()).markChildFailed(any());
   }
 
   @Test

@@ -124,11 +124,6 @@
         </attributes>
     </entity>
 
-    <entity class="run.ratchet.store.entity.BatchMetricsEntity">
-        <convert converter="run.ratchet.store.converter.InstantAttributeConverter" attribute-name="startedAt"/>
-        <convert converter="run.ratchet.store.converter.InstantAttributeConverter" attribute-name="completedAt"/>
-    </entity>
-
     <entity class="run.ratchet.store.entity.ResourceLimitEntity">
         <convert converter="run.ratchet.store.converter.InstantAttributeConverter" attribute-name="createdAt"/>
         <convert converter="run.ratchet.store.converter.InstantAttributeConverter" attribute-name="updatedAt"/>

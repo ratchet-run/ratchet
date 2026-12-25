@@ -17,7 +17,6 @@ package run.ratchet.store.mongodb;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
-import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.ne;
 import static com.mongodb.client.model.Updates.combine;
@@ -28,6 +27,7 @@ import static run.ratchet.store.entity.JobExecutionEntity.SHUTDOWN_RELEASE_ERROR
 import static run.ratchet.store.mongodb.MongoFieldNames.ATTEMPTS;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCELED_CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.CANCEL_ACCEPTED_AT;
+import static run.ratchet.store.mongodb.MongoFieldNames.CHILD_RUN_TIME_MS;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_SEQ;
 import static run.ratchet.store.mongodb.MongoFieldNames.CLAIM_TOKEN;
 import static run.ratchet.store.mongodb.MongoFieldNames.COMPLETION_TOKEN;
@@ -71,7 +71,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
-import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -404,7 +403,8 @@ final class MongoJobLifecycleOperations
                     return false;
                   }
                   reservations.releaseByOwner(session, jobId, OWNER_TABLE_QUEUE);
-                  batches.incrementCompletedAtomic(session, batchId);
+                  batches.incrementCompletedAtomic(
+                      session, batchId, JobCompletionPlan.batchContributionMs(durationMs));
                   return true;
                 },
                 TRANSACTION_OPTIONS);
@@ -946,7 +946,8 @@ final class MongoJobLifecycleOperations
                 if (result.getModifiedCount() > 0
                     && "BATCH_CHILD".equals(job.getString(JOB_TYPE))) {
                   pauseRetriedChild(session, job);
-                  decrementRetryFailures(session, job.get("depends_on", UUID.class), 1);
+                  decrementRetryFailures(
+                      session, job.get("depends_on", UUID.class), Failures.of(job));
                 }
                 return result;
               });
@@ -966,6 +967,10 @@ final class MongoJobLifecycleOperations
             if (ids.isEmpty()) {
               return 0;
             }
+            var children =
+                ctx.jobs()
+                    .find(session, and(in(ID, ids), eq(JOB_TYPE, "BATCH_CHILD")))
+                    .into(new ArrayList<>());
             Instant now = Instant.now();
             UpdateResult result =
                 ctx.jobs()
@@ -1003,16 +1008,15 @@ final class MongoJobLifecycleOperations
             for (UUID id : ids) {
               reservations.syncForStoredJob(session, id, JobStatus.PENDING);
             }
-            Map<UUID, Integer> batchCounts = new TreeMap<>();
-            for (Document job :
-                ctx.jobs().find(session, and(in(ID, ids), eq(JOB_TYPE, "BATCH_CHILD")))) {
+            var batchCounts = new TreeMap<UUID, Failures>();
+            for (Document job : children) {
               UUID batchId = job.get("depends_on", UUID.class);
               if (!retryEligible(session, job)) {
                 throw new RatchetTransientStoreException(
                     "Bulk retry selection changed concurrently: batch finished or missing");
               }
               pauseRetriedChild(session, job);
-              batchCounts.merge(batchId, 1, Integer::sum);
+              batchCounts.merge(batchId, Failures.of(job), Failures::plus);
             }
             batchCounts.forEach(
                 (batchId, count) -> decrementRetryFailures(session, batchId, count));
@@ -1171,24 +1175,47 @@ final class MongoJobLifecycleOperations
             != null;
   }
 
-  private void decrementRetryFailures(ClientSession session, UUID batchId, int count) {
-    if (count == 1) {
-      ctx.batches()
-          .updateOne(session, and(eq(ID, batchId), gt("failed_items", 0)), inc("failed_items", -1));
-    } else {
-      Document failures =
-          new Document(
-              "$max", List.of(0, new Document("$subtract", List.of("$failed_items", count))));
-      ctx.batches()
-          .updateOne(
-              session,
-              and(eq(ID, batchId), eq("completion_processed", false)),
-              List.of(new Document("$set", new Document("failed_items", failures))));
+  private record Failures(int count, long durationMs) {
+    static Failures of(Document job) {
+      Number duration = (Number) job.get(EXECUTION_DURATION_MS);
+      return new Failures(1, JobCompletionPlan.batchContributionMs(duration));
     }
-    // Also write when the counter was already zero, fencing concurrent batch completion.
+
+    Failures plus(Failures other) {
+      return new Failures(count + other.count, durationMs + other.durationMs);
+    }
+  }
+
+  private static Document counterOrZero(String field) {
+    return new Document("$ifNull", List.of("$" + field, 0));
+  }
+
+  private void decrementRetryFailures(ClientSession session, UUID batchId, Failures failed) {
+    Document failures =
+        new Document(
+            "$max",
+            List.of(
+                0,
+                new Document("$subtract", List.of(counterOrZero("failed_items"), failed.count()))));
+    Document time =
+        new Document(
+            "$max",
+            List.of(
+                0L,
+                new Document(
+                    "$subtract", List.of(counterOrZero(CHILD_RUN_TIME_MS), failed.durationMs()))));
+    // The version write fences concurrent completion even when the count is already zero.
     ctx.batches()
         .updateOne(
-            session, and(eq(ID, batchId), eq("completion_processed", false)), inc(VERSION, 1));
+            session,
+            and(eq(ID, batchId), eq("completion_processed", false)),
+            List.of(
+                new Document(
+                    "$set",
+                    new Document("failed_items", failures)
+                        .append(CHILD_RUN_TIME_MS, time)
+                        .append(
+                            VERSION, new Document("$add", List.of(counterOrZero(VERSION), 1))))));
   }
 
   private boolean transactionalStatusMutation(

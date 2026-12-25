@@ -186,8 +186,13 @@ public final class SqlJobLifecycleOperations implements SqlOperations.Lifecycle 
 
   @Override
   public boolean markJobFailedTerminal(
-      UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq) {
-    return terminals.markJobFailedTerminal(id, terminalError, totalAttempts, expectedClaimSeq);
+      UUID id,
+      String terminalError,
+      int totalAttempts,
+      @Nullable Long expectedClaimSeq,
+      @Nullable Long childRunTimeMs) {
+    return terminals.markJobFailedTerminal(
+        id, terminalError, totalAttempts, expectedClaimSeq, childRunTimeMs);
   }
 
   @Override

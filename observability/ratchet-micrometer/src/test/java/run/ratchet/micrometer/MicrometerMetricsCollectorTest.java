@@ -24,6 +24,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.lang.reflect.Field;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobPriority;
@@ -33,6 +34,18 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.spi.ProtectedSurface;
 
 class MicrometerMetricsCollectorTest {
+  @Test
+  void recordsBatchCountsAndParallelRunTime() {
+    var registry = new SimpleMeterRegistry();
+    new MicrometerMetricsCollector(registry).batchCompleted(4, 3, 1, 100, 280);
+    assertEquals(4.0, registry.get("ratchet.batch.size").summary().totalAmount());
+    assertEquals(3.0, registry.get("ratchet.batch.succeeded").counter().count());
+    assertEquals(1.0, registry.get("ratchet.batch.failed").counter().count());
+    assertEquals(
+        100.0, registry.get("ratchet.batch.elapsed").timer().totalTime(TimeUnit.MILLISECONDS));
+    assertEquals(
+        280.0, registry.get("ratchet.batch.child.run").timer().totalTime(TimeUnit.MILLISECONDS));
+  }
 
   @Test
   void countsLostFinalWritesByKind() {

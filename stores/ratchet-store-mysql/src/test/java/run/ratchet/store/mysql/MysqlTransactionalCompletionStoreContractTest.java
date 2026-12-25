@@ -127,6 +127,11 @@ class MysqlTransactionalCompletionStoreContractTest
         holder);
   }
 
+  @Test
+  void batchChildCompletionStatementCounts() {
+    assertBatchChildStatementCounts(6, 7);
+  }
+
   @Override
   public int countStoreStatements(Runnable work) {
     return fixture.countStoreStatements(work);

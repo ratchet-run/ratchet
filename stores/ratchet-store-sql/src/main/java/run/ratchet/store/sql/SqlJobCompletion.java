@@ -31,8 +31,8 @@ import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionResult;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.BatchStore;
-import run.ratchet.store.spi.JobStore;
 import run.ratchet.store.spi.TerminalOutcome;
+import run.ratchet.store.sql.SqlOperations.Lifecycle;
 import run.ratchet.store.util.RowValues;
 
 /** Applies a completion within the calling SQL store's REQUIRED transaction. */
@@ -52,7 +52,7 @@ public final class SqlJobCompletion {
 
   public static JobCompletionResult commit(
       EntityManager em,
-      JobStore store,
+      Lifecycle store,
       BatchStore batches,
       JobCompletionPlan plan,
       SqlDialectCodec dialect) {
@@ -70,7 +70,7 @@ public final class SqlJobCompletion {
 
   public static JobCompletionResult commit(
       EntityManager em,
-      JobStore store,
+      Lifecycle store,
       BatchStore batches,
       JobCompletionPlan plan,
       SqlDialectCodec dialect,
@@ -138,7 +138,8 @@ public final class SqlJobCompletion {
                   dialect.lockSql(
                       "scheduler_batch",
                       "batch_id",
-                      "total_items, completed_items, failed_items, completion_processed"))
+                      "total_items, completed_items, failed_items, completion_processed,"
+                          + " child_run_time_ms"))
               .setParameter(1, dialect.uuid(plan.jobId()))
               .getResultList();
       if (rows.isEmpty()) throw stale("Batch missing", plan.jobId());
@@ -149,6 +150,7 @@ public final class SqlJobCompletion {
       if (((Number) row[0]).intValue() != expected.totalItems()
           || ((Number) row[1]).intValue() != expected.completedItems()
           || ((Number) row[2]).intValue() != expected.failedItems()
+          || ((Number) row[4]).longValue() != expected.childRunTimeMs()
           || processed) throw stale("Batch changed", plan.jobId());
     }
 
@@ -186,7 +188,11 @@ public final class SqlJobCompletion {
                   ? store.compareAndSwapStatus(
                       plan.jobId(), JobStatus.WAITING, JobStatus.FAILED, plan.errorMessage())
                   : store.markJobFailedTerminal(
-                      plan.jobId(), plan.errorMessage(), plan.attempts(), plan.expectedClaimSeq());
+                      plan.jobId(),
+                      plan.errorMessage(),
+                      plan.attempts(),
+                      plan.expectedClaimSeq(),
+                      plan.batchId() == null ? null : plan.childExecutionDurationMs());
           case CANCELED -> store.cancelJob(plan.jobId());
           default -> throw new IllegalArgumentException("Not a terminal status");
         };
@@ -270,16 +276,13 @@ public final class SqlJobCompletion {
     } else if (plan.batchId() != null) {
       progress =
           plan.terminalStatus() == JobStatus.SUCCEEDED
-              ? batches.incrementCompletedAtomic(plan.batchId())
-              : batches.incrementFailedAtomic(plan.batchId());
+              ? batches.incrementCompletedAtomic(plan.batchId(), plan.childRunTimeMs())
+              : batches.incrementFailedAtomic(plan.batchId(), plan.childRunTimeMs());
       if (progress == null) throw stale("Batch missing", plan.batchId());
-      if (plan.terminalStatus() == JobStatus.SUCCEEDED && plan.durationMs() != null)
-        batches.addChildExecutionTime(plan.batchId(), plan.durationMs());
     }
     if (plan.completedBatch() != null) {
       if (!batches.markBatchCompleteIfReady(plan.jobId()))
         throw stale("Batch completion lost", plan.jobId());
-      batches.finalizeBatchMetrics(plan.jobId());
     }
     for (var event : plan.outboxEvents()) SqlEventOutbox.insert(em, event, dialect);
     return JobCompletionResult.joined(progress);

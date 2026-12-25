@@ -37,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobFilter;
 import run.ratchet.api.JobStatus;
+import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.dto.JobCompletionPlan.BatchAssociationChanged;
@@ -864,6 +865,131 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
   }
 
   @Test
+  void orphanRecoveryAndSignalTimeoutAddNoRunTime() {
+    var id = persist(newBatchParentJob()).getId();
+    persistBatch(id, 3);
+    batchStore().incrementCompletedAtomic(id, 17L);
+    for (var status : List.of(JobStatus.RUNNING, JobStatus.WAITING)) {
+      var child = newPendingJob();
+      child.setJobType(JobExecutionType.BATCH_CHILD);
+      child.setDependsOn(id);
+      if (status == JobStatus.WAITING) child.setStatus(status);
+      var childId = persist(child).getId();
+      if (status == JobStatus.RUNNING) assertTrue(store().tryPickUpJob(childId, "node-1"));
+      var plan =
+          new JobCompletionPlan(
+              childId,
+              status,
+              JobStatus.FAILED,
+              null,
+              null,
+              "timeout",
+              1,
+              null,
+              null,
+              status == JobStatus.WAITING ? 999L : null,
+              null,
+              id,
+              null,
+              List.of(),
+              null,
+              null,
+              List.of(),
+              null,
+              null);
+      assertTrue(store().commitCompletion(plan).committed());
+    }
+    var batch = batchStore().findBatchById(id).orElseThrow();
+    assertEquals(2, batch.getFailedItems());
+    assertEquals(17L, batch.getChildRunTimeMs());
+  }
+
+  @Test
+  void replayReplacesOnlyTheFailedAttemptTime() {
+    assertReplayTime(false, 12345L, 43L);
+  }
+
+  @Test
+  void bulkReplayReplacesOnlyTheFailedAttemptTime() {
+    assertReplayTime(true, 12345L, 43L);
+  }
+
+  @Test
+  void negativeDurationsLeaveBatchTimeUnchangedAcrossReplay() {
+    assertReplayTime(false, -5L, -3L);
+  }
+
+  @Test
+  void directSuccessPreservesNegativeDurationWithoutReducingBatchTime() {
+    var id = persist(newBatchParentJob()).getId();
+    persistBatch(id, 2);
+    batchStore().incrementCompletedAtomic(id, 17L);
+    var child = newPendingJob();
+    child.setJobType(JobExecutionType.BATCH_CHILD);
+    child.setDependsOn(id);
+    var childId = persist(child).getId();
+    assertTrue(store().tryPickUpJob(childId, "node-1"));
+    var end = Instant.now();
+    assertTrue(
+        store()
+            .markJobSucceededAndUpdateBatch(
+                childId, null, null, end.plusMillis(5), end, -5L, 0L, id));
+    assertEquals(-5L, store().findById(childId).orElseThrow().getExecutionDurationMs());
+    var batch = batchStore().findBatchById(id).orElseThrow();
+    assertEquals(2, batch.getCompletedItems());
+    assertEquals(17L, batch.getChildRunTimeMs());
+  }
+
+  private void assertReplayTime(boolean bulk, long failedDuration, long successDuration) {
+    var id = persist(newBatchParentJob()).getId();
+    persistBatch(id, 3);
+    batchStore().incrementCompletedAtomic(id, 17L);
+    var child = newPendingJob();
+    child.setJobType(JobExecutionType.BATCH_CHILD);
+    child.setDependsOn(id);
+    var childId = persist(child).getId();
+    for (var status : List.of(JobStatus.FAILED, JobStatus.SUCCEEDED)) {
+      assertTrue(store().tryPickUpJob(childId, "node-1"));
+      var claimed = store().findById(childId).orElseThrow();
+      var end = Instant.now();
+      long duration = status == JobStatus.FAILED ? failedDuration : successDuration;
+      var plan =
+          new JobCompletionPlan(
+              childId,
+              JobStatus.RUNNING,
+              status,
+              null,
+              null,
+              status == JobStatus.FAILED ? "failure" : null,
+              claimed.getAttempts(),
+              end.minusMillis(duration),
+              end,
+              duration,
+              0L,
+              id,
+              null,
+              List.of(),
+              claimed.getClaimSeq(),
+              null,
+              List.of(),
+              null,
+              null);
+      assertTrue(store().commitCompletion(plan).committed());
+      assertFalse(store().commitCompletion(plan).committed());
+      var batch = batchStore().findBatchById(id).orElseThrow();
+      assertEquals(duration, store().findById(childId).orElseThrow().getExecutionDurationMs());
+      assertEquals(17L + Math.max(0L, duration), batch.getChildRunTimeMs());
+      assertEquals(status == JobStatus.FAILED ? 1 : 0, batch.getFailedItems());
+      assertEquals(status == JobStatus.FAILED ? 1 : 2, batch.getCompletedItems());
+      if (status == JobStatus.FAILED) {
+        if (bulk) assertEquals(1, store().resetFailedToPending(JobFilter.builder().build(), 1));
+        else assertTrue(store().resetFailedToPending(childId));
+        assertEquals(17L, batchStore().findBatchById(id).orElseThrow().getChildRunTimeMs());
+      }
+    }
+  }
+
+  @Test
   void canceledCompletionReturnsBatchProgressAndCountsChildExactlyOnce() {
     var parent = persist(newBatchParentJob());
     persistBatch(parent.getId(), 1);
@@ -934,6 +1060,7 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
     var batch = batchStore().findBatchById(parent.getId()).orElseThrow();
     assertEquals(0, batch.getCompletedItems());
     assertEquals(1, batch.getFailedItems());
+    assertEquals(0L, batch.getChildRunTimeMs());
   }
 
   @Test
@@ -1052,30 +1179,49 @@ public abstract class AbstractJobTerminalStoreContract implements JobStoreContra
     assertEquals(1, completed.batchProgress().completedItems());
     assertFalse(store().commitCompletion(childPlan).committed());
     assertEquals(1, batchStore().findBatchById(parent.getId()).orElseThrow().getCompletedItems());
-    var parentPlan =
-        new JobCompletionPlan(
-            parent.getId(),
-            JobStatus.PENDING,
-            JobStatus.SUCCEEDED,
-            null,
-            null,
-            null,
-            0,
-            now,
-            now,
-            0L,
-            0L,
-            null,
-            new BatchCompletion(1, 1, 0),
-            List.of(),
-            null,
-            null,
-            List.of(),
-            null,
-            null);
+    var parentPlan = parentCompletion(parent.getId(), now, 0L);
     assertTrue(store().commitCompletion(parentPlan).committed());
+    assertFalse(store().commitCompletion(parentPlan).committed());
     assertEquals(JobStatus.SUCCEEDED, store().findById(parent.getId()).orElseThrow().getStatus());
     assertTrue(batchStore().findBatchById(parent.getId()).orElseThrow().getCompletionProcessed());
+  }
+
+  @Test
+  void parentCompletionRejectsOnlyStaleChildRunTime() {
+    var id = persist(newBatchParentJob()).getId();
+    persistBatch(id, 1);
+    batchStore().incrementCompletedAtomic(id, 17L);
+    var now = Instant.now();
+    assertThrows(
+        RatchetTransientStoreException.class,
+        () -> store().commitCompletion(parentCompletion(id, now, 16L)));
+    assertFalse(batchStore().findBatchById(id).orElseThrow().getCompletionProcessed());
+    assertEquals(JobStatus.PENDING, store().findById(id).orElseThrow().getStatus());
+    assertTrue(store().commitCompletion(parentCompletion(id, now, 17L)).committed());
+    assertTrue(batchStore().findBatchById(id).orElseThrow().getCompletionProcessed());
+  }
+
+  private JobCompletionPlan parentCompletion(UUID parentId, Instant now, long duration) {
+    return new JobCompletionPlan(
+        parentId,
+        JobStatus.PENDING,
+        JobStatus.SUCCEEDED,
+        null,
+        null,
+        null,
+        0,
+        now,
+        now,
+        0L,
+        0L,
+        null,
+        new BatchCompletion(1, 1, 0, duration),
+        List.of(),
+        null,
+        null,
+        List.of(),
+        null,
+        null);
   }
 
   @Test

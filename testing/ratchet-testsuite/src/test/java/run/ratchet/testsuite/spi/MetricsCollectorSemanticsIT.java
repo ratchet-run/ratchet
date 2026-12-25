@@ -131,6 +131,13 @@ class MetricsCollectorSemanticsIT extends BaseRatchetIT {
                       .toList();
               assertEquals(1, completed.size());
               assertEquals(JobType.BATCH, completed.get(0).type());
+              assertEquals(1, RecordingMetricsCollector.batches().size());
+              var batch = RecordingMetricsCollector.batches().get(0);
+              assertEquals(2, batch.size());
+              assertEquals(2, batch.succeeded());
+              assertEquals(0, batch.failed());
+              assertEquals(completed.get(0).executionTimeMs(), batch.elapsedMs());
+              assertTrue(batch.childRunTimeMs() >= 100);
               assertTrue(
                   completed.get(0).executionTimeMs() >= 50,
                   "Expected the batch duration but got " + completed.get(0).executionTimeMs());

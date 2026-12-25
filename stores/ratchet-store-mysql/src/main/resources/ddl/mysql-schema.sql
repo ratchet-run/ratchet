@@ -354,6 +354,7 @@ CREATE TABLE IF NOT EXISTS scheduler_batch
     total_items          INT             NOT NULL DEFAULT 0,
     completed_items      INT             NOT NULL DEFAULT 0,
     failed_items         INT             NOT NULL DEFAULT 0,
+    child_run_time_ms    BIGINT NOT NULL DEFAULT 0,
     completion_processed TINYINT(1)      NOT NULL DEFAULT 0,
     version              INT             NOT NULL DEFAULT 0,
     progress_hook        JSON            NULL,

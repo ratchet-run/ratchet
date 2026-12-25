@@ -111,7 +111,11 @@ public record SqlOperations(
         UUID id, Instant start, Instant end, Long durationMs, Long queueWaitMs);
 
     boolean markJobFailedTerminal(
-        UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq);
+        UUID id,
+        String terminalError,
+        int totalAttempts,
+        @Nullable Long expectedClaimSeq,
+        @Nullable Long childRunTimeMs);
 
     boolean markJobSucceededAndUpdateBatch(
         UUID jobId,

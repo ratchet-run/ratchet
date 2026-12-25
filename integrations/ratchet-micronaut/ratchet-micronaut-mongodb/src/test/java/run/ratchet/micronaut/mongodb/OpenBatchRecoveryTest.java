@@ -189,7 +189,7 @@ class OpenBatchRecoveryTest {
     batch.setTotalItems(BatchEntity.OPEN_TOTAL_ITEMS);
     store.saveBatch(batch);
     UUID succeeded = create(store, JobExecutionType.BATCH_CHILD, parent, JobStatus.SUCCEEDED);
-    store.incrementCompletedAtomic(parent);
+    store.incrementCompletedAtomic(parent, 0L);
     List<UUID> pending =
         IntStream.range(0, 3)
             .mapToObj(i -> create(store, JobExecutionType.BATCH_CHILD, parent, JobStatus.PENDING))

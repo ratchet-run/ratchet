@@ -39,7 +39,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobLogEntity;
@@ -56,7 +55,6 @@ public final class NativeQueries {
       Set.of(
           ArchivedJobEntity.class,
           BatchEntity.class,
-          BatchMetricsEntity.class,
           JobEntity.class,
           JobExecutionEntity.class,
           JobLogEntity.class,
@@ -69,7 +67,6 @@ public final class NativeQueries {
       Set.of(
           "ratchet_upgrade_check",
           "scheduler_batch",
-          "scheduler_batch_metrics",
           "scheduler_business_key_reservation",
           "scheduler_event_outbox",
           "scheduler_idempotency_key",

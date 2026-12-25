@@ -16,6 +16,7 @@
 package run.ratchet.store.dto;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.List;
@@ -35,8 +36,20 @@ class JobCompletionPlanTest {
     assertThrows(IllegalArgumentException.class, () -> plan(JobStatus.WAITING, null, null, 9));
   }
 
+  @Test
+  void negativeDurationContributesNothingToBatch() {
+    var plan = plan(JobStatus.RUNNING, 7L, 1, null, -5L);
+    assertEquals(-5L, plan.durationMs());
+    assertEquals(0L, plan.childRunTimeMs());
+  }
+
   private JobCompletionPlan plan(
       JobStatus status, Long claim, Integer attempts, Integer waitVersion) {
+    return plan(status, claim, attempts, waitVersion, null);
+  }
+
+  private JobCompletionPlan plan(
+      JobStatus status, Long claim, Integer attempts, Integer waitVersion, Long duration) {
     return new JobCompletionPlan(
         UUID.randomUUID(),
         status,
@@ -47,7 +60,7 @@ class JobCompletionPlanTest {
         1,
         null,
         null,
-        null,
+        duration,
         null,
         null,
         null,
@@ -62,15 +75,15 @@ class JobCompletionPlanTest {
   @Test
   void batchRequiresCompleteNonnegativeCountersWithoutOverflow() {
     assertThrows(
-        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(2, 1, 0));
+        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(2, 1, 0, 0L));
     assertThrows(
-        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(-1, 0, 0));
+        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(-1, 0, 0, 0L));
     assertThrows(
-        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(1, -1, 2));
+        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(1, -1, 2, 0L));
     assertThrows(
-        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(1, 2, -1));
+        IllegalArgumentException.class, () -> new JobCompletionPlan.BatchCompletion(1, 2, -1, 0L));
     assertDoesNotThrow(
-        () -> new JobCompletionPlan.BatchCompletion(Integer.MAX_VALUE, Integer.MAX_VALUE, 1));
+        () -> new JobCompletionPlan.BatchCompletion(Integer.MAX_VALUE, Integer.MAX_VALUE, 1, 0L));
   }
 
   @Test

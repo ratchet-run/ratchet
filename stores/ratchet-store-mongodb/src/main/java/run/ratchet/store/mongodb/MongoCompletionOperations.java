@@ -27,7 +27,6 @@ import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReturnDocument;
 import jakarta.json.JsonObject;
 import java.io.StringReader;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -104,7 +103,11 @@ final class MongoCompletionOperations {
                     set(ATTEMPTS, plan.attempts()),
                     set(EXECUTION_START_TIME, DocumentMapper.toDate(plan.start())),
                     set(EXECUTION_END_TIME, DocumentMapper.toDate(plan.end())),
-                    set(EXECUTION_DURATION_MS, plan.durationMs()),
+                    set(
+                        EXECUTION_DURATION_MS,
+                        plan.batchId() == null
+                            ? plan.durationMs()
+                            : Long.valueOf(plan.childExecutionDurationMs())),
                     set(QUEUE_WAIT_MS, plan.queueWaitMs()),
                     set(TERMINATED_AT, DocumentMapper.toDate(now)),
                     set(UPDATED_AT, DocumentMapper.toDate(now)),
@@ -138,25 +141,13 @@ final class MongoCompletionOperations {
                       eq(COMPLETION_PROCESSED, false),
                       eq(TOTAL_ITEMS, guard.totalItems()),
                       eq(COMPLETED_ITEMS, guard.completedItems()),
-                      eq(FAILED_ITEMS, guard.failedItems())),
+                      eq(FAILED_ITEMS, guard.failedItems()),
+                      guard.childRunTimeMs() == 0L
+                          ? or(exists(CHILD_RUN_TIME_MS, false), eq(CHILD_RUN_TIME_MS, 0L))
+                          : eq(CHILD_RUN_TIME_MS, guard.childRunTimeMs())),
                   set(COMPLETION_PROCESSED, true))
               .getMatchedCount();
       requireCurrent(changed, "batch completion");
-      Document metrics = ctx.batchMetrics().find(session, eq(ID, plan.jobId())).first();
-      if (metrics != null && metrics.getDate(COMPLETED_AT) == null) {
-        var started = metrics.getDate(STARTED_AT);
-        Long total = started == null ? null : Duration.between(started.toInstant(), now).toMillis();
-        Number child = (Number) metrics.get(CHILD_EXECUTION_MS);
-        Long overhead = total == null || child == null ? null : total - child.longValue();
-        ctx.batchMetrics()
-            .updateOne(
-                session,
-                eq(ID, plan.jobId()),
-                combine(
-                    set(COMPLETED_AT, DocumentMapper.toDate(now)),
-                    set(TOTAL_DURATION_MS, total),
-                    set(OVERHEAD_MS, overhead)));
-      }
     }
 
     for (var dep : plan.dependencies()) {
@@ -219,17 +210,12 @@ final class MongoCompletionOperations {
               .findOneAndUpdate(
                   session,
                   eq(ID, plan.batchId()),
-                  inc(success ? COMPLETED_ITEMS : FAILED_ITEMS, 1),
+                  combine(
+                      inc(success ? COMPLETED_ITEMS : FAILED_ITEMS, 1),
+                      inc(CHILD_RUN_TIME_MS, plan.childRunTimeMs())),
                   new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
       if (batch == null) throw new IllegalStateException("Batch not found: " + plan.batchId());
       progress = DocumentMapper.toBatchProgress(batch, plan.batchId());
-      if (success && plan.durationMs() != null) {
-        ctx.batchMetrics()
-            .updateOne(
-                session,
-                eq(ID, plan.batchId()),
-                combine(inc(CHILD_EXECUTION_MS, plan.durationMs()), inc(SUCCESS_COUNT, 1)));
-      }
     }
     for (var event : plan.outboxEvents()) MongoEventOutboxOperations.insert(ctx, session, event);
     return JobCompletionResult.joined(progress);

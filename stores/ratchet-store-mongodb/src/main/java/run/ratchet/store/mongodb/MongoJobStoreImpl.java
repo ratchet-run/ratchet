@@ -82,7 +82,6 @@ import run.ratchet.store.dto.OutboxEventRead;
 import run.ratchet.store.dto.PartitionGenerationWrite;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -752,13 +751,13 @@ class MongoJobStoreImpl implements MongoJobStore {
   }
 
   @Override
-  public BatchProgress incrementCompletedAtomic(UUID batchId) {
-    return batches.incrementCompletedAtomic(batchId);
+  public BatchProgress incrementCompletedAtomic(UUID batchId, long durationMs) {
+    return batches.incrementCompletedAtomic(batchId, durationMs);
   }
 
   @Override
-  public BatchProgress incrementFailedAtomic(UUID batchId) {
-    return batches.incrementFailedAtomic(batchId);
+  public BatchProgress incrementFailedAtomic(UUID batchId, long durationMs) {
+    return batches.incrementFailedAtomic(batchId, durationMs);
   }
 
   @Override
@@ -1122,31 +1121,6 @@ class MongoJobStoreImpl implements MongoJobStore {
   @Override
   public long countConditionsByParentJobId(UUID parentJobId) {
     return auxiliary.countConditionsByParentJobId(parentJobId);
-  }
-
-  @Override
-  public BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics) {
-    return batches.saveBatchMetrics(metrics);
-  }
-
-  @Override
-  public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    return batches.findBatchMetrics(batchId);
-  }
-
-  @Override
-  public void addChildExecutionTime(UUID batchId, long durationMs) {
-    batches.addChildExecutionTime(batchId, durationMs);
-  }
-
-  @Override
-  public void finalizeBatchMetrics(UUID batchId) {
-    batches.finalizeBatchMetrics(batchId);
-  }
-
-  @Override
-  public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
-    batches.updateBatchMetricsChildCount(batchId, childCount);
   }
 
   @Override

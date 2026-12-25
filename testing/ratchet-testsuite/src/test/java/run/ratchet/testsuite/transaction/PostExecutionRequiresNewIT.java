@@ -108,7 +108,7 @@ class PostExecutionRequiresNewIT extends BaseRatchetIT {
     // REQUIRES_NEW ack committed, the row is already 1 and this returns 2; if the ack had instead
     // joined and rolled back with the caller, the row would be 0 and this would return 1.
     int afterProbeIncrement =
-        batchStore.incrementCompletedAtomic(child.getDependsOn()).completedItems();
+        batchStore.incrementCompletedAtomic(child.getDependsOn(), 0L).completedItems();
     assertEquals(
         2,
         afterProbeIncrement,

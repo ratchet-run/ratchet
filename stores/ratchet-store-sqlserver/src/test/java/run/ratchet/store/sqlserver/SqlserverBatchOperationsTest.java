@@ -253,7 +253,7 @@ class SqlserverBatchOperationsTest {
 
     IllegalStateException thrown =
         assertThrows(
-            IllegalStateException.class, () -> operations.incrementCompletedAtomic(BATCH_ID));
+            IllegalStateException.class, () -> operations.incrementCompletedAtomic(BATCH_ID, 0L));
 
     assertTrue(thrown.getMessage().contains("Batch not found"));
     assertTrue(thrown.getMessage().contains(BATCH_ID.toString()));
@@ -271,7 +271,9 @@ class SqlserverBatchOperationsTest {
                   return switch (method.getName()) {
                     case "setHint", "setParameter" -> proxy;
                     case "getSingleResult" ->
-                        new Object[] {BATCH_ID, 4, 1, 2, false, 7, null, null, null, null, null};
+                        new Object[] {
+                          BATCH_ID, 4, 1, 2, false, 7, null, null, null, null, null, 42L
+                        };
                     default -> throw new UnsupportedOperationException(method.getName());
                   };
                 });
@@ -299,6 +301,7 @@ class SqlserverBatchOperationsTest {
     assertEquals(1, createNativeQueryCalls.get());
     assertEquals(BATCH_ID, saved.getId());
     assertEquals(7, saved.getVersion());
+    assertEquals(42L, saved.getChildRunTimeMs());
   }
 
   private static EntityManager entityManagerThrowingNoResult() {

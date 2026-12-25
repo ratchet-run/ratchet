@@ -34,13 +34,13 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.spi.BatchStore;
-import run.ratchet.store.spi.JobStore;
+import run.ratchet.store.sql.SqlOperations.Lifecycle;
 
 class SqlJobCompletionTest {
   @Test
   void attemptsMissReturnsNotCommittedWithoutWrites() {
     var em = mock(EntityManager.class);
-    var store = mock(JobStore.class);
+    var store = mock(Lifecycle.class);
     var locked = mock(Query.class, RETURNS_SELF);
     UUID id = UUID.randomUUID();
     Instant now = Instant.now();
@@ -79,7 +79,7 @@ class SqlJobCompletionTest {
   @Test
   void queueRowsLockInUnsignedBinaryKeyOrder() {
     var em = mock(EntityManager.class);
-    var store = mock(JobStore.class);
+    var store = mock(Lifecycle.class);
     var query = mock(Query.class, RETURNS_SELF);
     UUID id = UUID.fromString("80000000-0000-7000-8000-000000000001");
     UUID child = UUID.fromString("7fffffff-0000-7000-8000-000000000001");
@@ -147,7 +147,7 @@ class SqlJobCompletionTest {
   private void exercisePayloadGuard(boolean staleDependency, boolean staleBatch) {
     boolean stale = staleDependency || staleBatch;
     EntityManager em = mock(EntityManager.class);
-    JobStore store = mock(JobStore.class);
+    Lifecycle store = mock(Lifecycle.class);
     Query primary = mock(Query.class, RETURNS_SELF);
     Query dependent = mock(Query.class, RETURNS_SELF);
     Query batch = mock(Query.class, RETURNS_SELF);
@@ -162,7 +162,7 @@ class SqlJobCompletionTest {
         .thenReturn(
             List.<Object[]>of(new Object[] {"PENDING", staleDependency ? 4 : 3, now, 0, 0L}));
     // Another node processed this batch's completion after the plan's snapshot was taken.
-    when(batch.getResultList()).thenReturn(List.<Object[]>of(new Object[] {2, 2, 0, 1}));
+    when(batch.getResultList()).thenReturn(List.<Object[]>of(new Object[] {2, 2, 0, 1, 0L}));
     when(em.createNativeQuery(startsWith("UPDATE "))).thenReturn(update);
     when(update.executeUpdate()).thenReturn(1);
     when(store.markJobSucceeded(eq(id), any(), any(), any(), any(), any(), any())).thenReturn(true);
@@ -192,7 +192,7 @@ class SqlJobCompletionTest {
             0L,
             0L,
             null,
-            staleBatch ? new JobCompletionPlan.BatchCompletion(2, 2, 0) : null,
+            staleBatch ? new JobCompletionPlan.BatchCompletion(2, 2, 0, 0L) : null,
             List.of(dependency),
             null,
             null,
@@ -223,7 +223,7 @@ class SqlJobCompletionTest {
 
   private void exerciseAttempts(int stored, int planned) {
     var em = mock(EntityManager.class);
-    var store = mock(JobStore.class);
+    var store = mock(Lifecycle.class);
     var locked = mock(Query.class, RETURNS_SELF);
     var update = mock(Query.class, RETURNS_SELF);
     UUID id = UUID.randomUUID();

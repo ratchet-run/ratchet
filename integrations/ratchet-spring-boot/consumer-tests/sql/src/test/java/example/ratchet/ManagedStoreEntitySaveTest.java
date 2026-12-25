@@ -37,13 +37,11 @@ import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.JobStatus;
 import run.ratchet.consumer.sql.SqlDatabase;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobPayload;
-import run.ratchet.store.spi.BatchStore;
 import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.spi.JobStore;
 
@@ -92,46 +90,6 @@ class ManagedStoreEntitySaveTest {
   }
 
   @Test
-  void metricsSavedFromTheLoadedInstanceCanBeChangedAgain() {
-    var batches = seedMetrics();
-    transactions.executeWithoutResult(
-        status -> {
-          var loaded = batches.findBatchMetrics(jobId).orElseThrow();
-          loaded.setSuccessCount(1);
-          loaded.setFailureCount(1);
-          batches.saveBatchMetrics(loaded);
-
-          var found = batches.findBatchMetrics(jobId).orElseThrow();
-          assertCounts(found, 1, 1);
-          found.setSuccessCount(2);
-          flush();
-        });
-    assertCounts(batches.findBatchMetrics(jobId).orElseThrow(), 2, 1);
-  }
-
-  @Test
-  void metricsSavedFromASeparateCopyUpdateTheLoadedInstance() {
-    var batches = seedMetrics();
-    transactions.executeWithoutResult(
-        status -> {
-          var loaded = batches.findBatchMetrics(jobId).orElseThrow();
-          var copy = new BatchMetricsEntity();
-          copy.setBatchId(jobId);
-          copy.setChildCount(loaded.getChildCount());
-          copy.setStartedAt(loaded.getStartedAt());
-          copy.setSuccessCount(1);
-          copy.setFailureCount(1);
-          batches.saveBatchMetrics(copy);
-
-          assertCounts(batches.findBatchMetrics(jobId).orElseThrow(), 1, 1);
-          assertCounts(loaded, 1, 1);
-          loaded.setSuccessCount(2);
-          flush();
-        });
-    assertCounts(batches.findBatchMetrics(jobId).orElseThrow(), 2, 1);
-  }
-
-  @Test
   void legacyExecutionSavedFromASeparateCopyUpdatesTheLoadedInstance() {
     var audit = store.capability(JobAuditStore.class).orElseThrow();
     var original = audit.saveExecution(JobExecutionEntity.start(jobId, 1, "node"));
@@ -143,7 +101,7 @@ class ManagedStoreEntitySaveTest {
           copy.setId(original.getId());
           copy.setStartedAt(original.getStartedAt());
           copy.markSucceeded(original.getStartedAt().plusMillis(100));
-          audit.saveExecution(copy);
+          assertThat(audit.saveExecution(copy)).isSameAs(managed);
 
           var found = audit.findLatestExecution(jobId).orElseThrow();
           assertThat(found.getStatus()).isEqualTo(ExecutionStatus.SUCCEEDED);
@@ -167,7 +125,7 @@ class ManagedStoreEntitySaveTest {
         status -> {
           var managed = audit.findLatestExecution(jobId).orElseThrow();
           managed.markSucceeded(endedAt);
-          audit.saveExecution(managed);
+          assertThat(audit.saveExecution(managed)).isSameAs(managed);
 
           assertThat(entityManager().contains(managed)).isTrue();
           assertThat(audit.findLatestExecution(jobId).orElseThrow().getStatus())
@@ -182,16 +140,6 @@ class ManagedStoreEntitySaveTest {
     assertThat(saved.getDurationMs()).isEqualTo(100L);
   }
 
-  private BatchStore seedMetrics() {
-    var batches = store.capability(BatchStore.class).orElseThrow();
-    var metrics = new BatchMetricsEntity();
-    metrics.setBatchId(jobId);
-    metrics.setChildCount(3);
-    metrics.setStartedAt(Instant.now());
-    batches.saveBatchMetrics(metrics);
-    return batches;
-  }
-
   private void flush() {
     entityManager().flush();
   }
@@ -201,10 +149,5 @@ class ManagedStoreEntitySaveTest {
     var em = EntityManagerFactoryUtils.getTransactionalEntityManager(factory);
     assertThat(em).isNotNull();
     return em;
-  }
-
-  private static void assertCounts(BatchMetricsEntity metrics, int successes, int failures) {
-    assertThat(metrics.getSuccessCount()).isEqualTo(successes);
-    assertThat(metrics.getFailureCount()).isEqualTo(failures);
   }
 }

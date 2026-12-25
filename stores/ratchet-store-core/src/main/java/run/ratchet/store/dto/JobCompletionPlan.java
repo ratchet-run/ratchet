@@ -54,6 +54,22 @@ public record JobCompletionPlan(
     @Nullable Integer expectedWaitingVersion,
     boolean guardBatchAssociation) {
 
+  public long childRunTimeMs() {
+    return batchContributionMs(childExecutionDurationMs());
+  }
+
+  public static long batchContributionMs(@Nullable Number durationMs) {
+    return durationMs == null ? 0L : Math.max(0L, durationMs.longValue());
+  }
+
+  public long childExecutionDurationMs() {
+    return durationMs == null
+            || expectedStatus == JobStatus.WAITING
+            || terminalStatus == JobStatus.CANCELED
+        ? 0L
+        : durationMs;
+  }
+
   public JobCompletionPlan(
       UUID jobId,
       JobStatus expectedStatus,
@@ -251,7 +267,8 @@ public record JobCompletionPlan(
   }
 
   /** Snapshot guard for completing a synthetic batch parent and its completion flag atomically. */
-  public record BatchCompletion(int totalItems, int completedItems, int failedItems) {
+  public record BatchCompletion(
+      int totalItems, int completedItems, int failedItems, long childRunTimeMs) {
     public BatchCompletion {
       if (totalItems < 0
           || completedItems < 0

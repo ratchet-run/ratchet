@@ -26,6 +26,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import run.ratchet.api.JobStatus;
 import run.ratchet.api.Nullable;
+import run.ratchet.store.dto.JobCompletionPlan;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.sql.SqlAttemptIncrement;
@@ -42,7 +43,7 @@ final class OracleJobTerminalOperations
       new SqlFailedJobReset.Statements(
           """
           SELECT terminal_status, job_type, priority, business_key, timeout_sec, max_retries,
-                 execution_target, claim_seq, depends_on
+                 execution_target, claim_seq, depends_on, execution_duration_ms
           FROM scheduler_job
           WHERE job_id = ?
           FOR UPDATE
@@ -201,7 +202,8 @@ final class OracleJobTerminalOperations
       boolean succeeded =
           markJobSucceeded(jobId, resultJson, resultType, start, end, durationMs, queueWaitMs);
       if (succeeded) {
-        batches.incrementCompletedAtomic(batchId);
+        batches.incrementCompletedAtomic(
+            batchId, JobCompletionPlan.batchContributionMs(durationMs));
       }
       return succeeded;
     } catch (RuntimeException e) {
@@ -311,14 +313,23 @@ final class OracleJobTerminalOperations
 
   @Override
   public boolean markJobFailedTerminal(
-      UUID id, String terminalError, int totalAttempts, @Nullable Long expectedClaimSeq) {
+      UUID id,
+      String terminalError,
+      int totalAttempts,
+      @Nullable Long expectedClaimSeq,
+      @Nullable Long childRunTimeMs) {
 
     return ctx.timedStoreOperation(
         "mark_failed_terminal",
         () -> {
           try {
             return markJobFailedTerminalFromStatus(
-                id, terminalError, totalAttempts, JobStatus.RUNNING, expectedClaimSeq);
+                id,
+                terminalError,
+                totalAttempts,
+                JobStatus.RUNNING,
+                expectedClaimSeq,
+                childRunTimeMs);
           } catch (RuntimeException e) {
             throw ctx.translateTransientStoreException("mark job failed terminal", e);
           }
@@ -421,7 +432,7 @@ final class OracleJobTerminalOperations
    * single matching {@code scheduler_job_queue} row. Only set when the job is RUNNING; otherwise
    * the cold values are preserved.
    */
-  private static String runningTimingTuple() {
+  private static String runningTimingTuple(boolean measured) {
     String startExpr = "COALESCE(c.execution_start_time, q.picked_at, " + NOW_UTC + ")";
     return "(c.execution_start_time, c.execution_end_time, c.execution_duration_ms) = ("
         + " SELECT CASE WHEN q.status = 'RUNNING' THEN "
@@ -430,9 +441,11 @@ final class OracleJobTerminalOperations
         + " CASE WHEN q.status = 'RUNNING' THEN "
         + NOW_UTC
         + " ELSE c.execution_end_time END,"
-        + " CASE WHEN q.status = 'RUNNING' THEN GREATEST(0, "
-        + msBetween(startExpr, NOW_UTC)
-        + ") ELSE c.execution_duration_ms END"
+        + (measured
+            ? "?"
+            : " CASE WHEN q.status = 'RUNNING' THEN GREATEST(0, "
+                + msBetween(startExpr, NOW_UTC)
+                + ") ELSE c.execution_duration_ms END")
         + " FROM scheduler_job_queue q WHERE q.job_id = c.job_id)";
   }
 
@@ -455,7 +468,7 @@ final class OracleJobTerminalOperations
           AND EXISTS (SELECT 1 FROM scheduler_job_queue q WHERE q.job_id = c.job_id
                       AND q.status IN ('PENDING','RUNNING','PAUSED','WAITING'))
         """
-            .formatted(NOW_UTC, runningTimingTuple());
+            .formatted(NOW_UTC, runningTimingTuple(false));
     int nonRecurringUpdated =
         NativeQueries.create(ctx.em(), cancelNonRecurringSql)
             .setParameter(1, UuidRawConverter.toBytes(id))
@@ -570,15 +583,17 @@ final class OracleJobTerminalOperations
   }
 
   @Override
-  public void decrementRetryFailures(UUID batchId, int count) {
+  public void decrementRetryFailures(UUID batchId, int count, long durationMs) {
     String sql =
         """
-        UPDATE scheduler_batch SET failed_items = GREATEST(0, failed_items - ?)
+        UPDATE scheduler_batch SET failed_items = GREATEST(0, failed_items - ?),
+        child_run_time_ms = GREATEST(0, child_run_time_ms - ?)
         WHERE batch_id = ?
         """;
     NativeQueries.create(ctx.em(), sql)
         .setParameter(1, count)
-        .setParameter(2, UuidRawConverter.toBytes(batchId))
+        .setParameter(2, durationMs)
+        .setParameter(3, UuidRawConverter.toBytes(batchId))
         .executeUpdate();
   }
 
@@ -596,7 +611,8 @@ final class OracleJobTerminalOperations
       String terminalError,
       Integer totalAttempts,
       JobStatus expectedStatus,
-      @Nullable Long expectedClaimSeq) {
+      @Nullable Long expectedClaimSeq,
+      @Nullable Long childRunTimeMs) {
 
     // total_attempts: either a caller-supplied count (bind) or the queue row's attempts (subquery).
     String attemptsExpression =
@@ -617,10 +633,16 @@ final class OracleJobTerminalOperations
             .formatted(
                 attemptsExpression,
                 NOW_UTC,
-                runningTimingTuple(),
+                runningTimingTuple(childRunTimeMs != null),
                 expectedClaimSeq == null ? "" : " AND q.claim_seq = ?");
     return transitions.fail(
-        updateColdSql, id, terminalError, totalAttempts, expectedStatus, expectedClaimSeq);
+        updateColdSql,
+        id,
+        terminalError,
+        totalAttempts,
+        expectedStatus,
+        expectedClaimSeq,
+        childRunTimeMs);
   }
 
   private boolean doMarkTerminalSuccessWithResult(
@@ -683,7 +705,7 @@ final class OracleJobTerminalOperations
 
   @Override
   public void incrementFailedBatch(UUID batchId) {
-    batches.incrementFailedAtomic(batchId);
+    batches.incrementFailedAtomic(batchId, 0L);
   }
 
   @Override

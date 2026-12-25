@@ -68,6 +68,7 @@ import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
@@ -1126,6 +1127,7 @@ class MongoExceptionTranslationTest {
     }
   }
 
+  @SuppressWarnings("unchecked")
   private static FindIterable<Document> retryDocuments(List<Document> documents) {
     return proxy(
         FindIterable.class,
@@ -1134,6 +1136,11 @@ class MongoExceptionTranslationTest {
               case "sort", "limit", "skip", "projection" -> proxy;
               case "first" -> documents.isEmpty() ? null : documents.get(0);
               case "iterator", "cursor" -> cursor(documents, new AtomicBoolean());
+              case "into" -> {
+                var target = (Collection<Document>) args[0];
+                target.addAll(documents);
+                yield target;
+              }
               default -> defaultValue(method);
             });
   }

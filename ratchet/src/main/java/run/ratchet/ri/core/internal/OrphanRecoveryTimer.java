@@ -575,6 +575,7 @@ public class OrphanRecoveryTimer {
         error = failure.getClass().getName();
       }
       job.setLastError(error == null ? failure.getClass().getName() : error);
+      job.setExecutionDurationMs(null);
       if (!lifecycleFacade.completeFailure(job, JobStatus.RUNNING, false, null)) {
         log.warnf(
             "Rejected orphan failure for job %s, stale claimSeq %s, node %s",

@@ -29,7 +29,6 @@ import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
@@ -217,8 +216,8 @@ final class OracleBatchOperations implements BatchStore {
         String insertSql =
             """
             INSERT INTO scheduler_batch
-              (total_items, completed_items, failed_items, completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation, batch_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              (total_items, completed_items, failed_items, completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation, child_run_time_ms, batch_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
         bindBatch(insertSql, batch).executeUpdate();
       }
@@ -235,7 +234,7 @@ final class OracleBatchOperations implements BatchStore {
         """
         UPDATE scheduler_batch
         SET total_items = ?, completed_items = ?, failed_items = ?, completion_processed = ?,
-            progress_hook = ?, reducer = ?, fold_claimed_at = ?, partition_set_id = ?, generation = ?, version = version + 1
+            progress_hook = ?, reducer = ?, fold_claimed_at = ?, partition_set_id = ?, generation = ?, child_run_time_ms = ?, version = version + 1
         WHERE batch_id = ?
         """;
     return bindBatch(sql, batch).executeUpdate();
@@ -257,7 +256,8 @@ final class OracleBatchOperations implements BatchStore {
                 ? null
                 : UuidRawConverter.toBytes(batch.getPartitionSetId()))
         .setParameter(9, batch.getGeneration())
-        .setParameter(10, UuidRawConverter.toBytes(batch.getId()));
+        .setParameter(10, batch.getChildRunTimeMs())
+        .setParameter(11, UuidRawConverter.toBytes(batch.getId()));
   }
 
   @Override
@@ -266,13 +266,13 @@ final class OracleBatchOperations implements BatchStore {
   }
 
   @Override
-  public BatchProgress incrementCompletedAtomic(UUID batchId) {
-    return statements.incrementCounterWithLock(batchId, BatchCounter.COMPLETED);
+  public BatchProgress incrementCompletedAtomic(UUID batchId, long durationMs) {
+    return statements.incrementCounterWithLock(batchId, BatchCounter.COMPLETED, durationMs);
   }
 
   @Override
-  public BatchProgress incrementFailedAtomic(UUID batchId) {
-    return statements.incrementCounterWithLock(batchId, BatchCounter.FAILED);
+  public BatchProgress incrementFailedAtomic(UUID batchId, long durationMs) {
+    return statements.incrementCounterWithLock(batchId, BatchCounter.FAILED, durationMs);
   }
 
   @Override
@@ -299,104 +299,6 @@ final class OracleBatchOperations implements BatchStore {
       return statements.updateBatchTotalItems(batchId, totalItems);
     } catch (RuntimeException e) {
       throw ctx.translateTransientStoreException("update batch total items", e);
-    }
-  }
-
-  @Override
-  public BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics) {
-    try {
-      String sql =
-          """
-          MERGE INTO scheduler_batch_metrics t
-          USING (
-            SELECT ? AS batch_id,
-                   CAST(? AS NUMBER(19)) AS total_duration_ms,
-                   CAST(? AS NUMBER(19)) AS child_execution_ms,
-                   CAST(? AS NUMBER(19)) AS overhead_ms,
-                   ? AS child_count, ? AS success_count, ? AS failure_count,
-                   CAST(? AS TIMESTAMP(6)) AS started_at,
-                   CAST(? AS TIMESTAMP(6)) AS completed_at
-            FROM dual
-          ) s ON (t.batch_id = s.batch_id)
-          WHEN MATCHED THEN UPDATE SET
-            t.total_duration_ms = s.total_duration_ms,
-            t.child_execution_ms = s.child_execution_ms,
-            t.overhead_ms = s.overhead_ms,
-            t.child_count = s.child_count,
-            t.success_count = s.success_count,
-            t.failure_count = s.failure_count,
-            t.started_at = s.started_at,
-            t.completed_at = s.completed_at,
-            t.version = t.version + 1
-          WHEN NOT MATCHED THEN INSERT
-            (batch_id, total_duration_ms, child_execution_ms, overhead_ms, child_count,
-             success_count, failure_count, started_at, completed_at)
-          VALUES
-            (s.batch_id, s.total_duration_ms, s.child_execution_ms, s.overhead_ms,
-             s.child_count, s.success_count, s.failure_count, s.started_at, s.completed_at)
-          """;
-      return statements.saveNativeBatchMetrics(sql, metrics);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("save batch metrics", e);
-    }
-  }
-
-  @Override
-  public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    return statements.findBatchMetrics(batchId);
-  }
-
-  @Override
-  public void addChildExecutionTime(UUID batchId, long durationMs) {
-    try {
-      statements.addChildExecutionTime(batchId, durationMs);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("add child execution time", e);
-    }
-  }
-
-  @Override
-  public void finalizeBatchMetrics(UUID batchId) {
-    try {
-      // Oracle has no TIMESTAMPDIFF; compute elapsed milliseconds from the interval between
-      // started_at and the UTC now via EXTRACT over its day/hour/minute/second components.
-      String now = "CAST(SYS_EXTRACT_UTC(SYSTIMESTAMP) AS TIMESTAMP)";
-      String durMs =
-          "TRUNC(EXTRACT(DAY FROM ("
-              + now
-              + " - started_at)) * 86400000"
-              + " + EXTRACT(HOUR FROM ("
-              + now
-              + " - started_at)) * 3600000"
-              + " + EXTRACT(MINUTE FROM ("
-              + now
-              + " - started_at)) * 60000"
-              + " + EXTRACT(SECOND FROM ("
-              + now
-              + " - started_at)) * 1000)";
-      // language=Oracle
-      String sql =
-          "UPDATE scheduler_batch_metrics"
-              + " SET completed_at = "
-              + now
-              + ", total_duration_ms = "
-              + durMs
-              + ", overhead_ms = COALESCE("
-              + durMs
-              + " - child_execution_ms, 0)"
-              + " WHERE batch_id = ? AND completed_at IS NULL";
-      statements.finalizeBatchMetrics(sql, batchId);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("finalize batch metrics", e);
-    }
-  }
-
-  @Override
-  public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
-    try {
-      statements.updateBatchMetricsChildCount(batchId, childCount);
-    } catch (RuntimeException e) {
-      throw ctx.translateTransientStoreException("update batch metrics child count", e);
     }
   }
 

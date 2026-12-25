@@ -1,6 +1,5 @@
 # Exact SQL composite SPI signatures and Jakarta transaction attributes.
 # An inherited interface default has no outer Spring transaction attribute.
-addChildExecutionTime(UUID,long) REQUIRED
 advanceNextFire(UUID,Instant) REQUIRED
 appendLog(JobLogEntity) REQUIRED
 archiveAndDeleteJobsBatch(List,String,String) REQUIRED
@@ -82,13 +81,11 @@ deleteStaleWaiters(int) REQUIRES_NEW
 deleteTagsByJobId(UUID) REQUIRED
 deliverSignalById(UUID,String,String,String,String,String,Instant,String) REQUIRED
 deliverSignalByKey(String,String,String,String,String,String,Instant,String) REQUIRED
-finalizeBatchMetrics(UUID) REQUIRED
 findAllNodes(int) REQUIRED
 findArchivedJob(UUID) REQUIRED
 findArchivedJobs(String,String,Instant,Instant,int) REQUIRED
 findArchivedRecurring(UUID) REQUIRED
 findBatchById(UUID) REQUIRED
-findBatchMetrics(UUID) REQUIRED
 findBusinessKeyHolder(String) REQUIRED
 findById(UUID) REQUIRED
 findByIdLatest(UUID) REQUIRED
@@ -148,8 +145,8 @@ getRecurring(UUID) REQUIRED
 getRetryRateStats(Instant) REQUIRED
 getState(UUID,String) REQUIRED
 hasClaimAfter(UUID,long) REQUIRES_NEW
-incrementCompletedAtomic(UUID) REQUIRED
-incrementFailedAtomic(UUID) REQUIRED
+incrementCompletedAtomic(UUID,long) REQUIRED
+incrementFailedAtomic(UUID,long) REQUIRED
 incrementRetryAttempt(UUID,Long,Integer) REQUIRED
 initState(UUID,String,String) REQUIRED
 initState(UUID,String,String,long) REQUIRED
@@ -194,7 +191,6 @@ retryClaim(ClaimRetry) REQUIRED
 retryWaitingAfterSignalTimeout(UUID,String,Instant,int,int) REQUIRED
 save(JobEntity) REQUIRED
 saveBatch(BatchEntity) REQUIRED
-saveBatchMetrics(BatchMetricsEntity) REQUIRED
 saveCondition(WorkflowConditionEntity) REQUIRED
 saveExecution(JobExecutionEntity) REQUIRED
 scheduleJobRetry(UUID,String,Instant,int,Long) REQUIRED
@@ -214,7 +210,6 @@ tryAcquirePermit(String,UUID,long,String) REQUIRED
 tryLock(String,Duration,String) REQUIRES_NEW
 tryPickUpJob(UUID,String) REQUIRED
 unlock(String,String) REQUIRES_NEW
-updateBatchMetricsChildCount(UUID,int) REQUIRED
 updateBatchTotalItems(UUID,int) REQUIRED
 updateJobStatus(UUID,JobStatus,String) REQUIRED
 updateRecurring(UUID,RecurringJobDefinition,List) REQUIRED

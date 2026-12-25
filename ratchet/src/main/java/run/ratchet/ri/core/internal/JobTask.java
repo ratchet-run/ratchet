@@ -1530,29 +1530,37 @@ public class JobTask implements Callable<Void> {
   AttemptFailure failures() {
     return workerOutcome()
         .workerFailure(
-            owner ->
-                new AttemptFailure(
-                    owner,
-                    attempt,
-                    job,
-                    claimAttempts,
-                    expectedClaimSeq(),
-                    claim == null ? job.getBusinessKey() : claim.businessKey(),
-                    new AttemptFailure.Services(
-                        jobStore,
-                        lifecycleFacade,
-                        validationFacade,
-                        retryPolicy,
-                        writes,
-                        observabilityFacade,
-                        callbackInvoker,
-                        holdReleases,
-                        clock,
-                        nodeIdProvider,
-                        errorSanitizer,
-                        timeoutHandler),
-                    history(),
-                    new FailureEffects()));
+            owner -> {
+              if (job.getJobType() == JobExecutionType.BATCH_CHILD)
+                job.setExecutionDurationMs(
+                    executionStart == null
+                        ? 0L
+                        : Math.max(
+                            0L,
+                            Duration.between(executionStart, effective().instant()).toMillis()));
+              return new AttemptFailure(
+                  owner,
+                  attempt,
+                  job,
+                  claimAttempts,
+                  expectedClaimSeq(),
+                  claim == null ? job.getBusinessKey() : claim.businessKey(),
+                  new AttemptFailure.Services(
+                      jobStore,
+                      lifecycleFacade,
+                      validationFacade,
+                      retryPolicy,
+                      writes,
+                      observabilityFacade,
+                      callbackInvoker,
+                      holdReleases,
+                      clock,
+                      nodeIdProvider,
+                      errorSanitizer,
+                      timeoutHandler),
+                  history(),
+                  new FailureEffects());
+            });
   }
 
   private final class FailureEffects implements AttemptFailure.Effects {

@@ -30,7 +30,6 @@ import run.ratchet.store.converter.PayloadSerializerHolder;
 import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.ChildResult;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.internal.NativeQueries;
 import run.ratchet.store.spi.BatchStore;
@@ -225,9 +224,9 @@ final class SqlserverBatchOperations implements BatchStore {
     String sql =
         """
         MERGE scheduler_batch WITH (HOLDLOCK) AS tgt
-        USING (VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS BINARY(16)), ?))
+        USING (VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS BINARY(16)), ?, ?))
           AS src(batch_id, total_items, completed_items, failed_items,
-                 completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation)
+                 completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation, child_run_time_ms)
           ON tgt.batch_id = src.batch_id
         WHEN MATCHED THEN UPDATE SET
           total_items = src.total_items,
@@ -239,15 +238,16 @@ final class SqlserverBatchOperations implements BatchStore {
           fold_claimed_at = src.fold_claimed_at,
           partition_set_id = src.partition_set_id,
           generation = src.generation,
+          child_run_time_ms = src.child_run_time_ms,
           version = tgt.version + 1
         WHEN NOT MATCHED THEN INSERT
           (batch_id, total_items, completed_items, failed_items,
-           completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation)
+           completion_processed, progress_hook, reducer, fold_claimed_at, partition_set_id, generation, child_run_time_ms)
           VALUES (src.batch_id, src.total_items, src.completed_items, src.failed_items,
-                  src.completion_processed, src.progress_hook, src.reducer, src.fold_claimed_at, src.partition_set_id, src.generation)
+                  src.completion_processed, src.progress_hook, src.reducer, src.fold_claimed_at, src.partition_set_id, src.generation, src.child_run_time_ms)
         OUTPUT inserted.batch_id, inserted.total_items, inserted.completed_items,
                inserted.failed_items, inserted.completion_processed, inserted.version,
-               inserted.progress_hook, inserted.reducer, inserted.fold_claimed_at, inserted.partition_set_id, inserted.generation;
+               inserted.progress_hook, inserted.reducer, inserted.fold_claimed_at, inserted.partition_set_id, inserted.generation, inserted.child_run_time_ms;
         """;
     Object row =
         NativeQueries.create(ctx.em(), sql)
@@ -267,6 +267,7 @@ final class SqlserverBatchOperations implements BatchStore {
                     ? null
                     : UuidByteArrayConverter.toBytes(batch.getPartitionSetId()))
             .setParameter(10, batch.getGeneration())
+            .setParameter(11, batch.getChildRunTimeMs())
             .getSingleResult();
     return row instanceof Object[] values ? statements.mapBatchRow(values) : batch;
   }
@@ -277,21 +278,21 @@ final class SqlserverBatchOperations implements BatchStore {
   }
 
   @Override
-  public BatchProgress incrementCompletedAtomic(UUID batchId) {
-    return incrementAtomic(batchId, BatchCounter.COMPLETED);
+  public BatchProgress incrementCompletedAtomic(UUID batchId, long durationMs) {
+    return incrementAtomic(batchId, BatchCounter.COMPLETED, durationMs);
   }
 
   @Override
-  public BatchProgress incrementFailedAtomic(UUID batchId) {
-    return incrementAtomic(batchId, BatchCounter.FAILED);
+  public BatchProgress incrementFailedAtomic(UUID batchId, long durationMs) {
+    return incrementAtomic(batchId, BatchCounter.FAILED, durationMs);
   }
 
-  private BatchProgress incrementAtomic(UUID batchId, BatchCounter counter) {
+  private BatchProgress incrementAtomic(UUID batchId, BatchCounter counter, long durationMs) {
     // language=SQL Server
     String sql =
         String.format(
             """
-            UPDATE scheduler_batch SET %1$s = %1$s + 1
+            UPDATE scheduler_batch SET %1$s = %1$s + 1, child_run_time_ms = child_run_time_ms + ?
             OUTPUT inserted.completed_items, inserted.failed_items, inserted.total_items,
                    inserted.progress_hook
             WHERE batch_id = ?
@@ -300,7 +301,8 @@ final class SqlserverBatchOperations implements BatchStore {
     try {
       Object result =
           NativeQueries.create(ctx.em(), sql)
-              .setParameter(1, UuidByteArrayConverter.toBytes(batchId))
+              .setParameter(1, durationMs)
+              .setParameter(2, UuidByteArrayConverter.toBytes(batchId))
               .getSingleResult();
       return mapIncrementResult(batchId, result, this::parseProgressHook);
     } catch (NoResultException e) {
@@ -328,70 +330,6 @@ final class SqlserverBatchOperations implements BatchStore {
   @Override
   public boolean updateBatchTotalItems(UUID batchId, int totalItems) {
     return statements.updateBatchTotalItems(batchId, totalItems);
-  }
-
-  @Override
-  public BatchMetricsEntity saveBatchMetrics(BatchMetricsEntity metrics) {
-    // language=SQL Server
-    String sql =
-        """
-        MERGE scheduler_batch_metrics WITH (HOLDLOCK) AS tgt
-        USING (VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?))
-          AS src(batch_id, total_duration_ms, child_execution_ms, overhead_ms, child_count,
-                 success_count, failure_count, started_at, completed_at)
-          ON tgt.batch_id = src.batch_id
-        WHEN MATCHED THEN UPDATE SET
-          total_duration_ms = src.total_duration_ms,
-          child_execution_ms = src.child_execution_ms,
-          overhead_ms = src.overhead_ms,
-          child_count = src.child_count,
-          success_count = src.success_count,
-          failure_count = src.failure_count,
-          started_at = src.started_at,
-          completed_at = src.completed_at,
-          version = tgt.version + 1
-        WHEN NOT MATCHED THEN INSERT
-          (batch_id, total_duration_ms, child_execution_ms, overhead_ms, child_count,
-           success_count, failure_count, started_at, completed_at)
-          VALUES (src.batch_id, src.total_duration_ms, src.child_execution_ms, src.overhead_ms,
-                  src.child_count, src.success_count, src.failure_count, src.started_at,
-                  src.completed_at);
-        """;
-    return statements.saveNativeBatchMetrics(sql, metrics);
-  }
-
-  @Override
-  public Optional<BatchMetricsEntity> findBatchMetrics(UUID batchId) {
-    return statements.findBatchMetrics(batchId);
-  }
-
-  @Override
-  public void addChildExecutionTime(UUID batchId, long durationMs) {
-    statements.addChildExecutionTime(batchId, durationMs);
-  }
-
-  @Override
-  public void finalizeBatchMetrics(UUID batchId) {
-    // language=SQL Server
-    String sql =
-        """
-        UPDATE scheduler_batch_metrics
-        SET completed_at = SYSUTCDATETIME(),
-            total_duration_ms = CASE WHEN started_at IS NOT NULL
-              THEN DATEDIFF_BIG(MILLISECOND, started_at, SYSUTCDATETIME())
-              ELSE NULL END,
-            overhead_ms = CASE WHEN started_at IS NOT NULL AND child_execution_ms IS NOT NULL
-              THEN DATEDIFF_BIG(MILLISECOND, started_at, SYSUTCDATETIME())
-                   - child_execution_ms
-              ELSE NULL END
-        WHERE batch_id = ? AND completed_at IS NULL
-        """;
-    statements.finalizeBatchMetrics(sql, batchId);
-  }
-
-  @Override
-  public void updateBatchMetricsChildCount(UUID batchId, int childCount) {
-    statements.updateBatchMetricsChildCount(batchId, childCount);
   }
 
   private JobPayload parseProgressHook(Object jsonValue) {

@@ -858,15 +858,20 @@ class JobTaskTest {
     assertNoForcedFailure();
   }
 
-  @Test
-  void deferredDelayRetainsTheAcceptedPolicyDecisionAndDeadline() throws Exception {
-    failureTransitionScenario();
+  private AtomicReference<Instant> useMutableClock() throws ReflectiveOperationException {
     AtomicReference<Instant> now = new AtomicReference<>(FIXED_NOW);
     Clock clock = mock(Clock.class);
     when(clock.instant()).thenAnswer(invocation -> now.get());
     Field field = JobTask.class.getDeclaredField("clock");
     field.setAccessible(true);
     field.set(jobTask, clock);
+    return now;
+  }
+
+  @Test
+  void deferredDelayRetainsTheAcceptedPolicyDecisionAndDeadline() throws Exception {
+    failureTransitionScenario();
+    var now = useMutableClock();
     recordOutcomeRetries();
     when(retryPolicy.shouldRetry(3, RETRY_BODY_FAILURE)).thenReturn(true);
     when(retryPolicy.getDelay(3))
@@ -979,6 +984,13 @@ class JobTaskTest {
   @Test
   void deferredRescheduleStopsWhenBatchParentCloses() throws Exception {
     var scenario = retryTransitionScenario();
+    var now = useMutableClock();
+    Runnable failureBody = CONTINUATION_PAYLOAD.get();
+    CONTINUATION_PAYLOAD.set(
+        () -> {
+          now.set(FIXED_NOW.plusMillis(137));
+          failureBody.run();
+        });
     UUID parent = UUID.randomUUID();
     UUID closedParent = UUID.randomUUID();
     scenario.job().setJobType(JobExecutionType.BATCH_CHILD);
@@ -987,6 +999,8 @@ class JobTaskTest {
     deferReschedule();
 
     jobTask.call();
+    Assertions.assertEquals(137L, scenario.job().getExecutionDurationMs());
+    now.set(FIXED_NOW.plusSeconds(5));
     verify(jobStore, times(2)).retryClaim(retryRequest(7L, 2));
     when(jobStore.retryClaim(retryRequest(7L, 2)))
         .thenReturn(ClaimRetryResult.parentClosed(closedParent, JobStatus.FAILED));
@@ -995,6 +1009,8 @@ class JobTaskTest {
             any(JobEntity.class), eq(JobStatus.RUNNING), eq(false), eq(2), eq(true)))
         .thenAnswer(
             invocation -> {
+              Assertions.assertEquals(
+                  137L, invocation.getArgument(0, JobEntity.class).getExecutionDurationMs());
               parentAtFailureWrite.set(invocation.getArgument(0, JobEntity.class).getDependsOn());
               return true;
             });
@@ -1923,12 +1939,7 @@ class JobTaskTest {
   @ValueSource(longs = {9, 11})
   void lateRetryUsesRemainingDelayAndKeptTime(long elapsedSeconds) throws Exception {
     retryTransitionScenario();
-    AtomicReference<Instant> now = new AtomicReference<>(FIXED_NOW);
-    Clock clock = mock(Clock.class);
-    when(clock.instant()).thenAnswer(invocation -> now.get());
-    Field field = JobTask.class.getDeclaredField("clock");
-    field.setAccessible(true);
-    field.set(jobTask, clock);
+    var now = useMutableClock();
     deferReschedule();
     jobTask.call();
     now.set(FIXED_NOW.plusSeconds(elapsedSeconds));

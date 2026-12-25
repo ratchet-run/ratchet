@@ -78,14 +78,8 @@ final class MongoFieldNames {
   static final String COMPLETED_ITEMS = "completed_items";
   static final String FAILED_ITEMS = "failed_items";
   static final String COMPLETION_PROCESSED = "completion_processed";
-  // Batch metrics
-  static final String TOTAL_DURATION_MS = "total_duration_ms";
-  static final String CHILD_EXECUTION_MS = "child_execution_ms";
-  static final String OVERHEAD_MS = "overhead_ms";
-  static final String CHILD_COUNT = "child_count";
-  static final String SUCCESS_COUNT = "success_count";
+  static final String CHILD_RUN_TIME_MS = "child_run_time_ms";
   static final String STARTED_AT = "started_at";
-  static final String COMPLETED_AT = "completed_at";
   // Job execution attempt
   static final String ENDED_AT = "ended_at";
   static final String CANCEL_ACCEPTED_AT = "cancel_accepted_at";

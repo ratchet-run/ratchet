@@ -19,6 +19,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.UUID;
+import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.oracle.converter.UuidRawConverter;
 import run.ratchet.store.spi.JobStore;
@@ -76,6 +77,11 @@ class OracleTransactionalCompletionStoreContractTest
         timeout,
         ((Number) waiter).longValue(),
         ((Number) holder).longValue());
+  }
+
+  @Test
+  void batchChildCompletionStatementCounts() {
+    assertBatchChildStatementCounts(7, 7);
   }
 
   @Override

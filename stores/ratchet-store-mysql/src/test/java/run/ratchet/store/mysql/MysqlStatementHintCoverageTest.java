@@ -38,7 +38,6 @@ import run.ratchet.api.JobStatus;
 import run.ratchet.api.NodeTagFilter;
 import run.ratchet.api.RecurringMisfirePolicy;
 import run.ratchet.api.RecurringOverlapPolicy;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
 import run.ratchet.store.entity.JobLogEntity;
@@ -126,7 +125,6 @@ class MysqlStatementHintCoverageTest {
                 "scheduler_job_tag",
                 "scheduler_recurring_job",
                 "scheduler_batch",
-                "scheduler_batch_metrics",
                 "scheduler_resource_permit",
                 "scheduler_job_execution",
                 "scheduler_job_log",
@@ -289,26 +287,6 @@ class MysqlStatementHintCoverageTest {
     var id = store.create(fixture.newBatchParentJob()).getId();
     fixture.persistBatch(id, 2);
     var now = Instant.now();
-    var metrics = new BatchMetricsEntity();
-    metrics.setBatchId(id);
-    metrics.setStartedAt(now);
-    metrics.setChildCount(2);
-    metrics.setSuccessCount(0);
-    metrics.setFailureCount(0);
-    batches.saveBatchMetrics(metrics);
-    fixture.runInTransaction(
-        () -> {
-          var loaded = batches.findBatchMetrics(id).orElseThrow();
-          loaded.setSuccessCount(1);
-          batches.saveBatchMetrics(loaded);
-          assertEquals(1, batches.findBatchMetrics(id).orElseThrow().getSuccessCount());
-        });
-    fixture.runInTransaction(
-        () -> {
-          var loaded = batches.findBatchMetrics(id).orElseThrow();
-          batches.saveBatchMetrics(metrics);
-          assertEquals(0, loaded.getSuccessCount());
-        });
     for (int i = 0; i < 2; i++) {
       var child = fixture.newPendingJob();
       child.setJobType(JobExecutionType.BATCH_CHILD);
@@ -321,11 +299,11 @@ class MysqlStatementHintCoverageTest {
             assertTrue(
                 store.markJobSucceededAndUpdateBatch(
                     childId, "{}", String.class.getName(), now, now.plusMillis(10), 10L, 0L, id));
-            batches.addChildExecutionTime(id, 10L);
+
             batches.findBatchById(id).orElseThrow();
           });
     }
     assertTrue(batches.markBatchCompleteIfReady(id));
-    batches.finalizeBatchMetrics(id);
+    assertEquals(20L, batches.findBatchById(id).orElseThrow().getChildRunTimeMs());
   }
 }

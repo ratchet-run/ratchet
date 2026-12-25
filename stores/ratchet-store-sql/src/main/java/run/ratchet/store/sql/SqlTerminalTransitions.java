@@ -47,7 +47,12 @@ public final class SqlTerminalTransitions {
     boolean lockExpectedQueueStatus(UUID id, JobStatus expected);
 
     boolean markJobFailedTerminalFromStatus(
-        UUID id, String error, Integer attempts, JobStatus expected, @Nullable Long claimSeq);
+        UUID id,
+        String error,
+        Integer attempts,
+        JobStatus expected,
+        @Nullable Long claimSeq,
+        @Nullable Long childRunTimeMs);
 
     boolean retryIntoPausedBatch(UUID id);
 
@@ -91,7 +96,7 @@ public final class SqlTerminalTransitions {
       return nativeTransitions.cancelJob(id) ? 1 : 0;
     }
     if (status == JobStatus.FAILED) {
-      return nativeTransitions.markJobFailedTerminal(id, errorMessage, 0, null) ? 1 : 0;
+      return nativeTransitions.markJobFailedTerminal(id, errorMessage, 0, null, null) ? 1 : 0;
     }
     if (status == JobStatus.SUCCEEDED) {
       return nativeTransitions.markJobSucceededMinimal(id, null, null, null, null) ? 1 : 0;
@@ -116,7 +121,8 @@ public final class SqlTerminalTransitions {
       if (expected != JobStatus.RUNNING && expected != JobStatus.WAITING) {
         return false;
       }
-      return nativeTransitions.markJobFailedTerminalFromStatus(id, error, null, expected, null);
+      return nativeTransitions.markJobFailedTerminalFromStatus(
+          id, error, null, expected, null, null);
     }
     throw new IllegalArgumentException("Unsupported CAS target newStatus: " + newStatus);
   }
@@ -420,18 +426,20 @@ public final class SqlTerminalTransitions {
       String terminalError,
       Integer totalAttempts,
       JobStatus expectedStatus,
-      @Nullable Long expectedClaimSeq) {
+      @Nullable Long expectedClaimSeq,
+      @Nullable Long childRunTimeMs) {
     if (!nativeTransitions.lockExpectedQueueStatus(id, expectedStatus)) return false;
     var query =
         ClaimFence.bind(
                 NativeQueries.create(ctx.em(), updateColdSql),
                 expectedClaimSeq,
-                totalAttempts == null ? 4 : 5)
+                (totalAttempts == null ? 4 : 5) + (childRunTimeMs == null ? 0 : 1))
             .setParameter(1, terminalError);
     int parameter = 2;
     if (totalAttempts != null) {
       query.setParameter(parameter++, totalAttempts);
     }
+    if (childRunTimeMs != null) query.setParameter(parameter++, childRunTimeMs);
     int coldUpdated =
         query
             .setParameter(parameter++, codec.uuid(id))

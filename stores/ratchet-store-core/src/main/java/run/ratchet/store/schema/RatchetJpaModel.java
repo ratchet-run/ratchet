@@ -25,7 +25,6 @@ public final class RatchetJpaModel {
       List.of(
           "run.ratchet.store.entity.ArchivedJobEntity",
           "run.ratchet.store.entity.BatchEntity",
-          "run.ratchet.store.entity.BatchMetricsEntity",
           "run.ratchet.store.entity.JobEntity",
           "run.ratchet.store.entity.JobExecutionEntity",
           "run.ratchet.store.entity.JobLogEntity",

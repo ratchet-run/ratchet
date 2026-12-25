@@ -30,6 +30,7 @@ import run.ratchet.api.JobType;
 @ApplicationScoped
 public class RecordingMetricsCollector extends TestMetricsCollectorAdapter {
 
+  private static final ConcurrentLinkedQueue<BatchMetric> BATCHES = new ConcurrentLinkedQueue<>();
   private static final ConcurrentLinkedQueue<StartedMetric> STARTED = new ConcurrentLinkedQueue<>();
   private static final ConcurrentLinkedQueue<CompletedMetric> COMPLETED =
       new ConcurrentLinkedQueue<>();
@@ -48,6 +49,7 @@ public class RecordingMetricsCollector extends TestMetricsCollectorAdapter {
   }
 
   public static void reset() {
+    BATCHES.clear();
     STARTED.clear();
     COMPLETED.clear();
     FAILED.clear();
@@ -68,6 +70,19 @@ public class RecordingMetricsCollector extends TestMetricsCollectorAdapter {
     FAILED.add(
         new FailedMetric(jobId, type, attempt, cause == null ? null : cause.getClass().getName()));
   }
+
+  @Override
+  public void batchCompleted(
+      int size, int succeeded, int failed, long elapsedMs, long childRunTimeMs) {
+    BATCHES.add(new BatchMetric(size, succeeded, failed, elapsedMs, childRunTimeMs));
+  }
+
+  public static List<BatchMetric> batches() {
+    return List.copyOf(BATCHES);
+  }
+
+  public record BatchMetric(
+      int size, int succeeded, int failed, long elapsedMs, long childRunTimeMs) {}
 
   public record StartedMetric(UUID jobId, JobType type, JobPriority priority) {}
 

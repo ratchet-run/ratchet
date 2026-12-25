@@ -66,7 +66,6 @@ class SqlStoreContractTest {
     "scheduler_resource_waiter",
     "scheduler_resource_permit",
     "scheduler_workflow_condition",
-    "scheduler_batch_metrics",
     "scheduler_job_archive",
     "scheduler_job_properties",
     "scheduler_job_extension_state",

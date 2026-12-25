@@ -46,7 +46,6 @@ import run.ratchet.store.dto.BatchProgress;
 import run.ratchet.store.dto.JobClaimDto;
 import run.ratchet.store.entity.ArchivedJobEntity;
 import run.ratchet.store.entity.BatchEntity;
-import run.ratchet.store.entity.BatchMetricsEntity;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionType;
@@ -77,7 +76,6 @@ public final class DocumentMapper {
   private static final String DEFAULT_ZONE_ID = "UTC";
   private static final int DEFAULT_COUNT = 0;
   private static final int DEFAULT_VERSION = 0;
-  private static final long DEFAULT_DURATION_MS = 0L;
 
   private DocumentMapper() {}
 
@@ -607,6 +605,7 @@ public final class DocumentMapper {
     doc.append("progress_hook", payloadToStoredValue(batch.getProgressHook()));
     doc.append("reducer", batch.getReducer());
     doc.append("partition_set_id", batch.getPartitionSetId());
+    doc.append("child_run_time_ms", batch.getChildRunTimeMs());
     doc.append("generation", batch.getGeneration());
     doc.append(
         "fold_claimed_at",
@@ -619,6 +618,7 @@ public final class DocumentMapper {
     batch.setId(doc.get("_id", UUID.class));
     batch.setTotalItems(doc.getInteger("total_items", DEFAULT_COUNT));
     batch.setCompletedItems(doc.getInteger("completed_items", DEFAULT_COUNT));
+    batch.setChildRunTimeMs(doc.get("child_run_time_ms", 0L));
     batch.setFailedItems(doc.getInteger("failed_items", DEFAULT_COUNT));
     batch.setCompletionProcessed(doc.getBoolean("completion_processed", false));
     batch.setVersion(doc.getInteger("version", DEFAULT_VERSION));
@@ -877,36 +877,6 @@ public final class DocumentMapper {
     return wc;
   }
 
-  public static Document toDocument(BatchMetricsEntity bm) {
-    Document doc = new Document();
-    doc.append("_id", bm.getBatchId());
-    doc.append("total_duration_ms", longOrDefault(bm.getTotalDurationMs()));
-    doc.append("child_execution_ms", longOrDefault(bm.getChildExecutionMs()));
-    doc.append("overhead_ms", longOrDefault(bm.getOverheadMs()));
-    doc.append("child_count", bm.getChildCount());
-    doc.append("success_count", bm.getSuccessCount());
-    doc.append("failure_count", bm.getFailureCount());
-    doc.append("started_at", toDate(bm.getStartedAt()));
-    doc.append("completed_at", toDate(bm.getCompletedAt()));
-    doc.append("version", versionOrDefault(bm.getVersion()));
-    return doc;
-  }
-
-  public static BatchMetricsEntity toBatchMetricsEntity(Document doc) {
-    BatchMetricsEntity bm = new BatchMetricsEntity();
-    bm.setBatchId(doc.get("_id", UUID.class));
-    bm.setTotalDurationMs(doc.getLong("total_duration_ms"));
-    bm.setChildExecutionMs(doc.getLong("child_execution_ms"));
-    bm.setOverheadMs(doc.getLong("overhead_ms"));
-    bm.setChildCount(doc.getInteger("child_count", DEFAULT_COUNT));
-    bm.setSuccessCount(doc.getInteger("success_count", DEFAULT_COUNT));
-    bm.setFailureCount(doc.getInteger("failure_count", DEFAULT_COUNT));
-    bm.setStartedAt(toInstant(doc.getDate("started_at")));
-    bm.setCompletedAt(toInstant(doc.getDate("completed_at")));
-    bm.setVersion(doc.getInteger("version", DEFAULT_VERSION));
-    return bm;
-  }
-
   public static Document toDocument(ResourcePermitEntity permit) {
     Document doc = new Document();
     if (permit.getId() != null) {
@@ -1143,10 +1113,6 @@ public final class DocumentMapper {
 
   private static int versionOrDefault(Integer version) {
     return version == null ? DEFAULT_VERSION : version;
-  }
-
-  private static long longOrDefault(Long value) {
-    return value == null ? DEFAULT_DURATION_MS : value;
   }
 
   private static <T> List<T> listOrEmpty(List<T> value) {

@@ -857,6 +857,47 @@ public abstract class AbstractSchemaMigratorContract {
         repeated.applied().stream().map(SchemaMigrator.MigrationScript::version).toList());
   }
 
+  @Test
+  void batchChildRunTimeMigrationCanRunAgain() throws Exception {
+    resetDatabase();
+    var migrator = newMigrator();
+    String version = appliedVersion(migrator.migrate(), "batch_child_run_time");
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var pending =
+            connection.prepareStatement("DELETE FROM ratchet_schema_version WHERE version = ?")) {
+      // A running older node inserts batches and advances counters without naming the new column.
+      Object id = storedId(UUID.randomUUID());
+      try (var parent =
+              connection.prepareStatement(
+                  """
+           INSERT INTO scheduler_job (job_id, job_type, payload, idempotency_key, created_at)
+           VALUES (?, 'BATCH_PARENT', '{}', 'batch-time', CURRENT_TIMESTAMP)
+           """);
+          var batch =
+              connection.prepareStatement(
+                  "INSERT INTO scheduler_batch (batch_id, total_items) VALUES (?, 1)")) {
+        parent.setObject(1, id);
+        parent.executeUpdate();
+        batch.setObject(1, id);
+        batch.executeUpdate();
+      }
+      assertEquals(
+          1,
+          statement.executeUpdate(
+              "UPDATE scheduler_batch SET completed_items = completed_items + 1"));
+      try (var rows = statement.executeQuery("SELECT child_run_time_ms FROM scheduler_batch")) {
+        assertTrue(rows.next());
+        assertEquals(0L, rows.getLong(1));
+        assertFalse(rows.wasNull());
+      }
+      pending.setString(1, version);
+      assertEquals(1, pending.executeUpdate());
+    }
+    assertEquals(1, migrator.migrate().appliedCount());
+    assertEquals(0, migrator.migrate().appliedCount());
+  }
+
   /** Stores number their migrations independently, so tests find a script by its name. */
   private static String appliedVersion(SchemaMigrator.MigrationResult result, String name) {
     return result.applied().stream()
