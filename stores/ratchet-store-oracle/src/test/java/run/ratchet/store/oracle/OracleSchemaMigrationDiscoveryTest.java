@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import java.util.List;
 import java.util.Locale;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.store.migration.SchemaMigrator;
 import run.ratchet.tck.store.JdbcDriverDataSource;
 
@@ -63,11 +65,12 @@ class OracleSchemaMigrationDiscoveryTest {
     }
   }
 
-  @Test
-  void customScriptsRunAsWritten() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"custom", "ddl/migrations/oracle/custom"})
+  void customScriptsRunAsWritten(String folder) throws Exception {
     String sql = "SELECT user_tables.table_name, 'FROM user_tables' FROM user_tables";
     var script =
-        new SchemaMigrator.MigrationScript("032", "custom", "custom/V032__custom.sql", "", sql);
+        new SchemaMigrator.MigrationScript("032", "custom", folder + "/V032__custom.sql", "", sql);
 
     assertEquals(sql, new OracleSchemaMigrationDialect().migrationExecutionSql(null, script));
   }

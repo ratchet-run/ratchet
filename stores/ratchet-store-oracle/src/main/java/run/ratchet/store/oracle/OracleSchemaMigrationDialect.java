@@ -53,8 +53,9 @@ public class OracleSchemaMigrationDialect implements SchemaMigrationDialect {
   public String migrationExecutionSql(Connection connection, SchemaMigrator.MigrationScript script)
       throws SQLException {
     if (!script.resourceName().endsWith("/V022__scheduler_key_character_widths.sql")) {
-      boolean bundled =
-          script.resourceName().startsWith(SchemaMigrator.defaultMigrationPrefix(this) + "/");
+      String name = script.resourceName();
+      String folder = name.substring(0, name.lastIndexOf('/'));
+      boolean bundled = folder.equals(SchemaMigrator.defaultMigrationPrefix(this));
       return bundled ? readCurrentSchema(script.sql()) : script.sql();
     }
     // The consolidated schema already has the CLOB of V029. Oracle cannot change it back to
