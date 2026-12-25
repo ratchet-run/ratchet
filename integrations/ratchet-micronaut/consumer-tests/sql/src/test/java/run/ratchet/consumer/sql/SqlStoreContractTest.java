@@ -18,7 +18,6 @@ package run.ratchet.consumer.sql;
 import io.micronaut.context.ApplicationContext;
 import java.sql.SQLException;
 import java.util.UUID;
-import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
@@ -193,7 +192,7 @@ class SqlStoreContractTest {
   class Audit extends AbstractJobAuditStoreContract implements StoreFixture {
     @Override
     protected RawLog rawLog(UUID id) throws SQLException {
-      return readSqlLog(application.getBean(DataSource.class).getConnection(), id);
+      return readSqlLog(SqlApplication.connection(database), id);
     }
   }
 

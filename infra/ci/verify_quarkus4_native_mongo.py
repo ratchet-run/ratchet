@@ -14,6 +14,7 @@ EXPECTED_CASES = {
     "methodReferenceJobExecutesInNativeMongoApp",
     "nettyClientSslPreservesProtocolAndHostnameVerification",
     "recurringJobRegisteredViaOnRuntimeStartExecutesInNativeMongoApp",
+    "savesFailedJobLogs",
     "unmanagedSubmitterJobExecutesInNativeMongoApp",
     *(f"submissionDoesNotDependOnInjectionShape(String)[{case}]" for case in range(1, 11)),
 }
