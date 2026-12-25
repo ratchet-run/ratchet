@@ -110,11 +110,20 @@ public enum StoredDataFailure {
       if (cause instanceof SQLException sql) {
         String state = sql.getSQLState();
         if (state != null && (state.startsWith("08") || state.startsWith("40"))) return true;
+        if (isOracleConcurrencyFailure(state, sql.getErrorCode())) return true;
         // Hikari's closed-connection sentinel has no SQL state. It can replace the original
         // connection exception when Spring rolls back a failed completion transaction.
         if (state == null && "Connection is closed".equals(sql.getMessage())) return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Oracle reports a deadlock (ORA-00060) and a serialization failure (ORA-08177) outside SQLState
+   * class 40. The same states also cover permanent errors, so the error code must match too.
+   */
+  private static boolean isOracleConcurrencyFailure(String state, int errorCode) {
+    return "61000".equals(state) && errorCode == 60 || "72000".equals(state) && errorCode == 8177;
   }
 }
