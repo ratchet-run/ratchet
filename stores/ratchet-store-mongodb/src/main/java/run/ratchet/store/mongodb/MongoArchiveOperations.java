@@ -164,7 +164,7 @@ final class MongoArchiveOperations implements ArchiveStore {
                         + "; rolling back");
               }
               reservations.releaseByOwners(session, ids, OWNER_TABLE_QUEUE);
-              ctx.deleteCompletionReceipts(session, ids);
+              ctx.deleteJobHistory(session, ids);
               deleteExtensionData(session, ids);
             }
             return archived;

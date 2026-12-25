@@ -208,9 +208,7 @@ class RatchetSchemaCatalogTest {
   @Test
   void currentVersionTracksTheCombinedSchemaRevision() {
     assertEquals(
-        34,
-        RatchetSchemaCatalog.CURRENT_VERSION,
-        "catalog version should include batch child run time");
+        35, RatchetSchemaCatalog.CURRENT_VERSION, "catalog version should include log encryption");
   }
 
   @Test

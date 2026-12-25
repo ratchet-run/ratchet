@@ -21,19 +21,25 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.exception.PayloadDecryptionException;
 import run.ratchet.api.exception.UnsupportedEnvelopeVersionException;
+import run.ratchet.spi.EncryptionKey;
+import run.ratchet.spi.KeyProvider;
 import run.ratchet.spi.ProtectedSurface;
 import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.converter.JobPayloadConverter;
+import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.testsupport.AesGcmTestEngine;
 import run.ratchet.store.testsupport.StaticKeyProvider;
@@ -61,6 +67,68 @@ class PayloadEncryptorTest {
   @AfterEach
   void reset() {
     EncryptionHolder.disable();
+  }
+
+  @Test
+  void logFramesUseIndependentKeysAndBindBothIdsAndSurface() {
+    var first = new StaticKeyProvider();
+    var second = new StaticKeyProvider("second", new SecretKeySpec(new byte[32], "AES"));
+    var keys =
+        new KeyProvider() {
+          int writes;
+
+          @Override
+          public EncryptionKey currentKey() {
+            return writes++ == 0 ? first.currentKey() : second.currentKey();
+          }
+
+          @Override
+          public EncryptionKey keyById(String id) {
+            return "second".equals(id) ? second.currentKey() : first.keyById(id);
+          }
+        };
+    EncryptionHolder.install(
+        List.of(new AesGcmTestEngine()), AesGcmTestEngine.ALGORITHM_ID, keys, false);
+    var line =
+        new JobLogEntity(
+            JOB, Instant.now(), JobLogEntity.LogLevel.INFO, "private", Map.of("trace", "secret"));
+    var row = line.forStorage(true);
+    assertEquals(2, keys.writes);
+    assertEquals(StaticKeyProvider.KEY_ID, row.getMessageKeyId());
+    assertEquals("second", row.getMdcKeyId());
+    assertTrue(row.isEncryptedMessage());
+    assertTrue(row.isEncryptedMdc());
+    assertFalse(row.getMessage().contains("private"));
+    assertFalse(row.getMdcJson().contains("secret"));
+    assertEquals(line.getMessage(), row.plaintext().getMessage());
+    assertEquals(line.getMdc(), row.plaintext().getMdc());
+    var id = row.getId();
+    for (var target :
+        List.of(
+            EncryptionTarget.log(ProtectedSurface.LOG_MESSAGE, UUID.randomUUID(), id),
+            EncryptionTarget.log(ProtectedSurface.LOG_MESSAGE, JOB, UUID.randomUUID()),
+            EncryptionTarget.log(ProtectedSurface.LOG_MDC, JOB, id))) {
+      assertThrows(
+          PayloadDecryptionException.class,
+          () -> PayloadEncryptor.decryptValue(row.getMessage(), target));
+    }
+    assertThrows(
+        PayloadDecryptionException.class,
+        () ->
+            PayloadEncryptor.decryptJsonColumn(
+                row.getMdcJson(),
+                EncryptionTarget.log(ProtectedSurface.LOG_MDC, JOB, UUID.randomUUID())));
+  }
+
+  @Test
+  void plaintextLogsKeepReservedPrefixesAndNullContext() {
+    var line = new JobLogEntity(JOB, Instant.now(), JobLogEntity.LogLevel.INFO, "rcph:e:legacy");
+    var row = line.forStorage(false);
+    assertEquals(line.getMessage(), row.plaintext().getMessage());
+    assertNull(row.getMessageKeyId());
+    assertNull(row.getMdcKeyId());
+    assertNull(row.plaintext().getMdc());
+    assertFalse(line.forStorage(true).isEncryptedMdc());
   }
 
   @Test

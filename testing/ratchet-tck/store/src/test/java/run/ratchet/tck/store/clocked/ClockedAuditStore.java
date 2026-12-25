@@ -52,8 +52,13 @@ public class ClockedAuditStore implements JobAuditStore {
   }
 
   @Override
-  public void appendLog(JobLogEntity log) {
-    jobs.appendLog(log);
+  public int appendLogs(List<JobLogEntity> logs) {
+    return jobs.appendLogs(logs);
+  }
+
+  @Override
+  public List<JobLogEntity> findLogsByJobId(UUID jobId, int limit, int offset) {
+    return jobs.findLogsByJobId(jobId, limit, offset);
   }
 
   @Override

@@ -48,12 +48,20 @@ public interface JobAuditStore {
   int countExecutionAttempts(UUID jobId);
 
   /**
-   * Appends one per-job log line.
+   * Saves plaintext lines for live jobs. The store assigns missing ids and protects each line when
+   * encryption is active at capture or write time. Retrying with the same objects counts lines
+   * already stored for that job and id without saving them twice. Transaction attribute: {@code
+   * REQUIRED}.
    *
-   * @param log log entity to persist; never {@code null}
-   *     <p>Transaction attribute: {@code REQUIRED}.
+   * @return number saved, excluding lines whose jobs no longer exist
    */
-  void appendLog(JobLogEntity log);
+  int appendLogs(List<JobLogEntity> logs);
+
+  /**
+   * Returns plaintext lines by timestamp and then unsigned UUID bytes. A zero limit returns an
+   * empty page. Offset counts matching lines to skip. Transaction attribute: {@code SUPPORTS}.
+   */
+  List<JobLogEntity> findLogsByJobId(UUID jobId, int limit, int offset);
 
   /**
    * Deletes log lines older than the cutoff instant.

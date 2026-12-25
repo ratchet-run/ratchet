@@ -176,6 +176,8 @@ db.scheduler_job_execution.createIndex(
 // ── scheduler_job_log ────────────────────────────────────────────────────────
 db.scheduler_job_log.createIndex({ job_id: 1, ts: 1 }, { name: "idx_log_job_ts" });
 db.scheduler_job_log.createIndex({ ts: 1 }, { name: "idx_log_ts" });
+db.scheduler_job_log.createIndex({ message_key_id: 1 }, { name: "idx_joblog_message_key_id" });
+db.scheduler_job_log.createIndex({ mdc_key_id: 1 }, { name: "idx_joblog_mdc_key_id" });
 
 // ── scheduler_job_archive ────────────────────────────────────────────────────
 db.scheduler_job_archive.createIndex({ original_job_id: 1 }, { name: "idx_archive_original_job_id" });

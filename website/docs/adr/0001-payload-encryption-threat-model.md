@@ -176,6 +176,10 @@ key until they age out. Retiring a key or removing an engine before its rows dra
 the operator error that produces the poison-data failures above, so retirement is gated
 on a drain check.
 
+Saved log messages and context bind the job id and log id to separate surfaces.
+Check both indexed key ids on every retained line, regardless of job status.
+See the [log key check](../advanced/payload-encryption.md).
+
 The drain check is backed by an indexed `encryption_key_id` column written alongside the
 payload (Q-B). The key id is not secret, so projecting it leaks nothing, and it turns the
 check into a single indexed query —

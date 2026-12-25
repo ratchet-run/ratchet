@@ -44,6 +44,16 @@ class OracleJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditCont
   private final OracleTestFixture fixture = new OracleTestFixture();
 
   @Test
+  void deleteWaitsForAppend() throws Exception {
+    checkLogRace(fixture, "FOR UPDATE", true);
+  }
+
+  @Test
+  void appendSkipsDeletedOwner() throws Exception {
+    checkLogRace(fixture, "FOR UPDATE", false);
+  }
+
+  @Test
   void completionHistoryCanCommitWhilePurgeWaitsForItsExecutionRow() throws Exception {
     var store = store();
     var jobId = store.create(newPendingJob()).getId();

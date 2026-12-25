@@ -29,7 +29,8 @@ import run.ratchet.api.exception.KeyProviderUnavailableException;
  * transform (that is {@link PayloadEncryption}) and it never decides which leaves to protect (that
  * is the framework). It answers exactly two questions — "which key do I write with now?" and "which
  * key does this id refer to?" — and is responsible for keeping old keys resolvable until every row
- * that references them has drained.
+ * that references them has drained. Check both {@code message_key_id} and {@code mdc_key_id} on all
+ * {@code scheduler_job_log} rows, including those for finished jobs.
  *
  * <p><b>Failure classification is part of the contract,</b> because the framework routes on the
  * exception type. A transient outage of an external key service must be retried, not turned into a
@@ -46,7 +47,7 @@ public interface KeyProvider {
   /**
    * Returns the key to use for new writes — the current, active key. New ciphertext is produced
    * under this key and its {@link EncryptionKey#keyId() id} is recorded in the envelope and the
-   * {@code encryption_key_id} column.
+   * corresponding key id column when the store maintains one.
    *
    * @return the current key; never {@code null}
    * @throws KeyProviderUnavailableException if the provider is transiently unreachable (for example

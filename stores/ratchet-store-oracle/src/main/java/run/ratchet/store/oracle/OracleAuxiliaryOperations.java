@@ -88,8 +88,13 @@ final class OracleAuxiliaryOperations implements SqlOperations.Auxiliary {
   }
 
   @Override
-  public void appendLog(JobLogEntity logEntry) {
-    executionHistory.appendLog(logEntry);
+  public int appendLogs(List<JobLogEntity> logs) {
+    return executionHistory.appendLogs(logs);
+  }
+
+  @Override
+  public List<JobLogEntity> findLogsByJobId(UUID jobId, int limit, int offset) {
+    return executionHistory.findLogsByJobId(jobId, limit, offset);
   }
 
   @Override

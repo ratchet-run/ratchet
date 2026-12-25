@@ -1,7 +1,7 @@
 # Exact SQL composite SPI signatures and Jakarta transaction attributes.
 # An inherited interface default has no outer Spring transaction attribute.
 advanceNextFire(UUID,Instant) REQUIRED
-appendLog(JobLogEntity) REQUIRED
+appendLogs(List) REQUIRED
 archiveAndDeleteJobsBatch(List,String,String) REQUIRED
 beginClaimExecution(UUID,UUID,long,String,int,Instant) REQUIRED
 bulkInsert(List) REQUIRED
@@ -109,6 +109,7 @@ findJobIdsByTag(String,int,int) REQUIRED
 findJobIdsForArchiving(Instant,int) REQUIRED
 findJobsBySignalDeliveryId(String) REQUIRED
 findLatestExecution(UUID) REQUIRED
+findLogsByJobId(UUID,int,int) REQUIRED
 findMetadataById(UUID) REQUIRED
 findMetadataByIds(List) REQUIRED
 findMetadataByIdsForCompletion(List) MANDATORY

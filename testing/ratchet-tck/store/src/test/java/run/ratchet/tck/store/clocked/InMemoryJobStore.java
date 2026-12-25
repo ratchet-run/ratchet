@@ -715,12 +715,33 @@ public class InMemoryJobStore implements JobStore {
     return result;
   }
 
-  public synchronized void appendLog(JobLogEntity log) {
-    JobLogEntity saved =
-        new JobLogEntity(
-            log.getJobId(), log.getTs(), log.getLevel(), log.getMessage(), log.getMdc());
-    saved.setId(log.getId() == null ? UuidV7Factory.create() : log.getId());
-    logs.add(saved);
+  public synchronized int appendLogs(List<JobLogEntity> entries) {
+    var live = entries.stream().filter(log -> jobs.containsKey(log.getJobId())).toList();
+    var rows =
+        live.stream()
+            .filter(
+                log ->
+                    log.getId() == null
+                        || logs.stream()
+                            .noneMatch(
+                                row ->
+                                    log.getId().equals(row.getId())
+                                        && log.getJobId().equals(row.getJobId())))
+            .map(log -> log.forStorage(jobs.get(log.getJobId()).isEncryptedPayload()))
+            .toList();
+    logs.addAll(rows);
+    return live.size();
+  }
+
+  public synchronized List<JobLogEntity> findLogsByJobId(UUID jobId, int limit, int offset) {
+    return logs.stream()
+        .filter(log -> jobId.equals(log.getJobId()))
+        .sorted(
+            Comparator.comparing(JobLogEntity::getTs).thenComparing(log -> log.getId().toString()))
+        .skip(offset)
+        .limit(limit)
+        .map(JobLogEntity::plaintext)
+        .toList();
   }
 
   public synchronized int purgeLogsOlderThan(Instant cutoff) {

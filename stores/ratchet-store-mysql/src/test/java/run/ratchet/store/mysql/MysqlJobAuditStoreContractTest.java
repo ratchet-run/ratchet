@@ -40,6 +40,16 @@ class MysqlJobAuditStoreContractTest extends AbstractSqlClaimExecutionAuditContr
   private final MysqlTestFixture fixture = new MysqlTestFixture();
 
   @Test
+  void deleteWaitsForAppend() throws Exception {
+    checkLogRace(fixture, "LOCK IN SHARE MODE", true);
+  }
+
+  @Test
+  void appendSkipsDeletedOwner() throws Exception {
+    checkLogRace(fixture, "LOCK IN SHARE MODE", false);
+  }
+
+  @Test
   void startsOfUnrelatedClaimsDoNotDeadlockOnEmptyExecutionHistory() throws Exception {
     var first = claim("first-worker");
     var second = claim("second-worker");

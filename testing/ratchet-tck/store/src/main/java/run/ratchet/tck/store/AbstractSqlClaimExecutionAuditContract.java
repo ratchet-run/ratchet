@@ -18,6 +18,7 @@ package run.ratchet.tck.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
@@ -25,8 +26,17 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import run.ratchet.api.JobStatus;
+import run.ratchet.store.converter.EncryptionHolder;
 import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
@@ -35,9 +45,108 @@ import run.ratchet.store.spi.ClaimExecutionAuditStore.SucceededExecution;
 import run.ratchet.store.spi.JobRetryStore.ClaimRetry;
 import run.ratchet.store.spi.JobRetryStore.FailedExecution;
 import run.ratchet.store.spi.JobRetryStore.RetryDisposition;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.RecordingEngine;
+import run.ratchet.tck.store.AbstractPayloadEncryptionStoreContract.SingleKeyProvider;
 
 /** Contract for exact execution auditing in the bundled SQL stores. */
 public abstract class AbstractSqlClaimExecutionAuditContract extends AbstractJobAuditStoreContract {
+  @Test
+  void replaySpansTwoPagesOfOwners() {
+    var audit = auditStore();
+    var jobs = IntStream.range(0, 501).mapToObj(i -> newPendingJob()).toList();
+    store().bulkInsert(jobs);
+    var now = Instant.now();
+    var lines = jobs.stream().map(job -> line(job.getId(), now, "line")).toList();
+    assertEquals(501, audit.appendLogs(lines));
+    assertEquals(501, audit.appendLogs(lines));
+    assertEquals(501, audit.purgeLogsOlderThan(now.plusSeconds(10)));
+  }
+
+  protected void checkLogRace(JpaContainerFixture fixture, String lock, boolean appendFirst)
+      throws Exception {
+    var audit = auditStore();
+    var deleted = persist(newPendingJob()).getId();
+    var live = persist(newPendingJob()).getId();
+    var now = Instant.now();
+    var lines = List.of(line(live, now, "live"), line(deleted, now, "deleted"));
+    var held = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var competing = new CountDownLatch(1);
+    var retries = new AtomicInteger();
+    var appendThread = new AtomicReference<Thread>();
+    boolean sqlServer = lock.contains("REPEATABLEREAD");
+    var engine = new RecordingEngine();
+    EncryptionHolder.install(
+        List.of(engine), RecordingEngine.ALGORITHM_ID, new SingleKeyProvider(), true);
+    fixture.observeTransientFailures(
+        (method, error) -> {
+          if (method.equals("appendLogs")) retries.incrementAndGet();
+        });
+    fixture.observeNativeQueries(
+        (statement, event) -> {
+          String sql = StatementHints.strip(statement);
+          boolean insert = sql.contains("INTO scheduler_job_log");
+          boolean delete = sql.contains("DELETE FROM scheduler_job WHERE job_id");
+          boolean ownerLock =
+              sql.contains("SELECT job_id FROM scheduler_job ") && sql.contains("ORDER BY job_id");
+          boolean appending = Thread.currentThread() == appendThread.get();
+          boolean appendLock = appending && ownerLock && sql.contains(lock);
+          boolean flags = sql.contains("SELECT job_id, encrypted_payload");
+          if (flags) {
+            assertFalse(sql.contains("FOR UPDATE") || sql.contains("UPDLOCK"));
+          }
+          if (appendFirst && sql.contains("FROM scheduler_job_log WHERE log_id")) {
+            throw new AssertionError("Fresh lines need no replay lookup");
+          }
+          if (appendFirst && (appendLock || insert)) {
+            assertTrue(engine.encryptedPlaintexts.containsAll(List.of("live", "deleted")));
+          }
+          if (event.completed() && (appendFirst ? appendLock : delete)) {
+            held.countDown();
+            try {
+              assertTrue(release.await(15, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              throw new AssertionError(e);
+            }
+          }
+          // SQL Server can read a row with an update lock. The DELETE takes the exclusive
+          // lock, which can also block the initial flag read.
+          boolean deleteWait = sqlServer ? delete : ownerLock && !appending;
+          boolean appendWait = appendLock || (sqlServer && flags);
+          if (!event.completed() && (appendFirst ? deleteWait : appendWait)) {
+            competing.countDown();
+          }
+        });
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      Callable<Integer> append =
+          () -> {
+            appendThread.set(Thread.currentThread());
+            return audit.appendLogs(lines);
+          };
+      Callable<Integer> delete = () -> store().deleteJobsByIds(List.of(deleted));
+      var first = pool.submit(appendFirst ? append : delete);
+      assertTrue(held.await(10, TimeUnit.SECONDS));
+      var second = pool.submit(appendFirst ? delete : append);
+      assertTrue(competing.await(10, TimeUnit.SECONDS));
+      assertThrows(TimeoutException.class, () -> second.get(300, TimeUnit.MILLISECONDS));
+      release.countDown();
+      assertEquals(appendFirst ? 2 : 1, first.get(20, TimeUnit.SECONDS));
+      assertEquals(1, second.get(20, TimeUnit.SECONDS));
+      assertEquals(0, retries.get());
+      assertTrue(audit.findLogsByJobId(deleted, 1, 0).isEmpty());
+      assertEquals("live", audit.findLogsByJobId(live, 1, 0).get(0).getMessage());
+      assertEquals(1, audit.purgeLogsOlderThan(now.plusSeconds(10)));
+    } finally {
+      release.countDown();
+      fixture.observeNativeQueries((sql, event) -> {});
+      fixture.observeTransientFailures((method, error) -> {});
+      pool.shutdownNow();
+      assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+    }
+  }
+
   @Test
   void continuationReleaseRejectsAnExhaustedOrphanWithTheSameLiveClaim() {
     var claim = claim("exhausted-continuation-owner");

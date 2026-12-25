@@ -54,7 +54,7 @@ public final class RatchetSchemaCatalog {
    * Revision of this catalog's conformance contract. It is independent of the bundled SQL migration
    * ledger versions.
    */
-  public static final int CURRENT_VERSION = 34;
+  public static final int CURRENT_VERSION = 35;
 
   public static final SchemaSpec CURRENT =
       new SchemaSpec(
@@ -437,6 +437,10 @@ public final class RatchetSchemaCatalog {
         .column(required("ts", TIMESTAMP_TZ))
         .column(required("level", TEXT))
         .column(required("message", TEXT))
+        .column(required("encrypted_message", BOOLEAN))
+        .column(nullable("message_key_id", TEXT))
+        .column(required("encrypted_mdc", BOOLEAN))
+        .column(nullable("mdc_key_id", TEXT))
         // mdc intentionally omitted: MySQL JSON vs PG TEXT type asymmetry.
         .primaryKey("log_id")
         .foreignKey(
@@ -444,6 +448,8 @@ public final class RatchetSchemaCatalog {
                 "fk_log_job", "job_id", "scheduler_job", "job_id", OnDeleteAction.CASCADE))
         .index(Index.of("idx_joblog_job_ts", "job_id", "ts"))
         .index(Index.of("idx_joblog_ts", "ts"))
+        .index(Index.of("idx_joblog_message_key_id", "message_key_id"))
+        .index(Index.of("idx_joblog_mdc_key_id", "mdc_key_id"))
         .build();
   }
 

@@ -411,6 +411,10 @@ CREATE TABLE IF NOT EXISTS scheduler_job_log
     level   VARCHAR(8) NOT NULL,
     message TEXT       NOT NULL,
     mdc TEXT,
+    encrypted_message BOOLEAN NOT NULL DEFAULT FALSE,
+    message_key_id VARCHAR(256) NULL,
+    encrypted_mdc BOOLEAN NOT NULL DEFAULT FALSE,
+    mdc_key_id VARCHAR(256) NULL,
     CONSTRAINT pk_scheduler_job_log PRIMARY KEY (log_id),
     CONSTRAINT fk_log_job FOREIGN KEY (job_id) REFERENCES scheduler_job (job_id) ON DELETE CASCADE,
     CONSTRAINT chk_log_level CHECK (level IN ('TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR'))
@@ -418,6 +422,8 @@ CREATE TABLE IF NOT EXISTS scheduler_job_log
 
 CREATE INDEX IF NOT EXISTS idx_joblog_job_ts ON scheduler_job_log (job_id, ts);
 CREATE INDEX IF NOT EXISTS idx_joblog_ts ON scheduler_job_log (ts);
+CREATE INDEX IF NOT EXISTS idx_joblog_message_key_id ON scheduler_job_log (message_key_id);
+CREATE INDEX IF NOT EXISTS idx_joblog_mdc_key_id ON scheduler_job_log (mdc_key_id);
 
 -- 10. scheduler_job_archive
 CREATE TABLE IF NOT EXISTS scheduler_job_archive

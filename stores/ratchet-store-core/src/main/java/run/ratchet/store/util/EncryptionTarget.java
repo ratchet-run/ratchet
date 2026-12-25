@@ -49,6 +49,11 @@ public record EncryptionTarget(ProtectedSurface surface, UUID jobId, byte[] bind
         EncryptionAad.binding(setId, Integer.toString(partitionIndex)));
   }
 
+  /** Binds a log value to both its job and its line. */
+  public static EncryptionTarget log(ProtectedSurface surface, UUID jobId, UUID logId) {
+    return new EncryptionTarget(surface, jobId, EncryptionAad.binding(jobId, logId.toString()));
+  }
+
   /** A job-bound surface (payload args, parameter values, result, callback payloads). */
   public static EncryptionTarget rowBound(ProtectedSurface surface, UUID jobId) {
     return new EncryptionTarget(surface, jobId, EncryptionAad.binding(jobId));

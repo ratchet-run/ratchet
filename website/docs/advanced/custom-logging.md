@@ -39,7 +39,7 @@ Each job execution receives its own `JobLogger` instance, bound to that job's ID
 
 ## Reference pattern: JBoss Logging implementation
 
-The default `JBossLoggingJobLogger` bridges job logs to JBoss Logging (which auto-detects the runtime backend: JBoss LogManager, SLF4J, Log4j 2, or JDK JUL) and publishes each log line as an internal `JobLogLine` event. The event is delivered to programmatic listeners and CDI observers; database persistence is not automatic unless your application observes the event and calls `JobAuditStore.appendLog(...)` or installs an equivalent integration.
+The default `JBossLoggingJobLogger` bridges job logs to JBoss Logging (which auto-detects the runtime backend: JBoss LogManager, SLF4J, Log4j 2, or JDK JUL) and publishes each log line as an internal `JobLogLine` event. The event is delivered to programmatic listeners and CDI observers; database persistence is not automatic unless your application observes the event and calls `JobAuditStore.appendLogs(...)` or installs an equivalent integration.
 
 ```java
 public class JBossLoggingJobLogger implements JobLogger {
@@ -273,7 +273,7 @@ public class JsonJobLogger implements JobLogger {
 
 ### Database-only logger
 
-If you only need log persistence without console output:
+This logger saves lines without console output. If a job is deleted before the store locks it, `appendLogs` skips its lines.
 
 ```java
 import run.ratchet.spi.JobLogger;
@@ -281,6 +281,7 @@ import run.ratchet.store.spi.JobAuditStore;
 import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.entity.JobLogEntity.LogLevel;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public class SilentJobLogger implements JobLogger {
@@ -320,8 +321,8 @@ public class SilentJobLogger implements JobLogger {
 
     private void persist(LogLevel level, String message) {
         if (auditStore != null) {
-            auditStore.appendLog(
-                new JobLogEntity(jobId, Instant.now(), level, message));
+            auditStore.appendLogs(
+                List.of(new JobLogEntity(jobId, Instant.now(), level, message)));
         }
     }
 }

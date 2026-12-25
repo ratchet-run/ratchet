@@ -17,10 +17,12 @@ package run.ratchet.store.mysql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
+import java.util.Objects;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import run.ratchet.store.entity.JobEntity;
@@ -84,7 +86,9 @@ class MysqlBatchStoreContractTest extends AbstractBatchStoreContract {
       tasks[i] = () -> batchStore().incrementFailedAtomic(parent.getId(), 0L);
     }
 
-    ConcurrentTestRunner.runAll(Duration.ofSeconds(10), tasks);
+    ConcurrentTestRunner.runAll(Duration.ofSeconds(10), tasks).stream()
+        .filter(Objects::nonNull)
+        .forEach(failure -> fail("A concurrent increment failed", failure));
 
     var batch = batchStore().findBatchById(parent.getId()).orElseThrow();
     assertEquals(completedCount, batch.getCompletedItems());

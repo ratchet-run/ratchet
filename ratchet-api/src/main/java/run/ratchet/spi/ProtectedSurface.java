@@ -80,5 +80,11 @@ public enum ProtectedSurface {
   EXTENSION_STATE,
 
   /** A sealed checkpoint bound to the partition set id and index, preventing relocation. */
-  PARTITION_CHECKPOINT
+  PARTITION_CHECKPOINT,
+
+  /** A saved log message bound to the job and log ids. */
+  LOG_MESSAGE,
+
+  /** Saved log context bound to the job and log ids. */
+  LOG_MDC
 }

@@ -91,15 +91,7 @@ public final class SqlJobDeletes {
   }
 
   public int deleteDlqOlderThan(Timestamp cutoff) {
-    if (codec == SqlDialectCodec.POSTGRESQL || codec == SqlDialectCodec.SQLSERVER) {
-      return NativeQueries.create(ctx.em(), "DELETE FROM scheduler_job\n" + DLQ_ELIGIBILITY)
-          .setParameter(1, cutoff)
-          .executeUpdate();
-    }
-    return deleteLockedDlqJobs(cutoff);
-  }
-
-  private int deleteLockedDlqJobs(Timestamp cutoff) {
+    // Lock eligible owners in the same order as log appends before cascading to their lines.
     List<?> rows =
         NativeQueries.create(ctx.em(), "SELECT job_id FROM scheduler_job " + DLQ_ELIGIBILITY)
             .setParameter(1, cutoff)
@@ -112,12 +104,20 @@ public final class SqlJobDeletes {
 
     // FAILED rows have no live queue entry. Match the cold-row lock used by resurrection.
     String source =
-        codec == SqlDialectCodec.MYSQL ? "scheduler_job FORCE INDEX (PRIMARY) " : "scheduler_job ";
+        switch (codec) {
+          case MYSQL -> "scheduler_job FORCE INDEX (PRIMARY) ";
+          case SQLSERVER -> "scheduler_job WITH (UPDLOCK, ROWLOCK) ";
+          default -> "scheduler_job ";
+        };
     List<UUID> eligible = new ArrayList<>();
     for (int start = 0; start < ids.size(); start += CHUNK_SIZE) {
       List<UUID> chunk = ids.subList(start, Math.min(start + CHUNK_SIZE, ids.size()));
       String sql =
-          "SELECT job_id FROM " + source + dlqIds(chunk.size()) + " ORDER BY job_id FOR UPDATE";
+          "SELECT job_id FROM "
+              + source
+              + dlqIds(chunk.size())
+              + " ORDER BY job_id"
+              + (codec == SqlDialectCodec.SQLSERVER ? "" : " FOR UPDATE");
       for (Object row : bindDlqIds(sql, cutoff, chunk).getResultList()) {
         eligible.add(RowValues.uuidOrNull(row));
       }
@@ -126,7 +126,9 @@ public final class SqlJobDeletes {
     int deleted = 0;
     for (int start = 0; start < eligible.size(); start += CHUNK_SIZE) {
       List<UUID> chunk = eligible.subList(start, Math.min(start + CHUNK_SIZE, eligible.size()));
-      reservations.deleteReservationsByOwners(chunk, OWNER_TABLE_QUEUE);
+      if (codec == SqlDialectCodec.MYSQL || codec == SqlDialectCodec.ORACLE) {
+        reservations.deleteReservationsByOwners(chunk, OWNER_TABLE_QUEUE);
+      }
       int chunkDeleted =
           bindDlqIds("DELETE FROM scheduler_job " + dlqIds(chunk.size()), cutoff, chunk)
               .executeUpdate();
@@ -169,7 +171,7 @@ public final class SqlJobDeletes {
     String source =
         switch (codec) {
           case MYSQL -> table + " FORCE INDEX (PRIMARY)";
-          case SQLSERVER -> table + " WITH (UPDLOCK, ROWLOCK)";
+          case SQLSERVER -> table + " WITH (UPDLOCK, ROWLOCK, FORCESEEK(pk_" + table + "(job_id)))";
           case ORACLE, POSTGRESQL -> table;
         };
     return "SELECT job_id FROM "

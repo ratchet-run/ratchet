@@ -65,6 +65,7 @@ import run.ratchet.store.entity.JobEntity;
 import run.ratchet.store.entity.JobExecutionEntity;
 import run.ratchet.store.entity.JobExecutionEntity.ExecutionStatus;
 import run.ratchet.store.entity.JobExecutionType;
+import run.ratchet.store.entity.JobLogEntity;
 import run.ratchet.store.entity.JobPayload;
 import run.ratchet.store.query.JobQueryCursor;
 import run.ratchet.store.spi.OrphanRecovery;
@@ -544,6 +545,28 @@ class InMemoryCoreContractsTest {
     assertEquals(List.of("first", "second"), memory.findById(job.getId()).orElseThrow().getTags());
     assertEquals(2, memory.deleteTagsByJobId(job.getId()));
     assertTrue(memory.findById(job.getId()).orElseThrow().getTags().isEmpty());
+  }
+
+  @Test
+  void clockedAuditPagesAndDeletesOnlyLiveJobLines() {
+    var audit = new ClockedAuditStore(memory);
+    var id = memory.create(new JobEntity()).getId();
+    var now = Instant.now();
+    var first = new JobLogEntity(id, now, JobLogEntity.LogLevel.INFO, "first");
+    first.setId(new UUID(0, -1));
+    var last = new JobLogEntity(id, now, JobLogEntity.LogLevel.INFO, "last");
+    last.setId(new UUID(Long.MIN_VALUE, 0));
+    var missing = new JobLogEntity(UUID.randomUUID(), now, JobLogEntity.LogLevel.INFO, "missing");
+    assertEquals(2, audit.appendLogs(List.of(last, missing, first)));
+    assertEquals(2, audit.appendLogs(List.of(first, last)));
+    assertEquals(2, audit.findLogsByJobId(id, 10, 0).size());
+    assertEquals("last", audit.findLogsByJobId(id, 1, 1).get(0).getMessage());
+    var empty = new JobLogEntity(id, now.plusSeconds(1), JobLogEntity.LogLevel.INFO, "");
+    assertEquals(2, audit.appendLogs(List.of(first, empty)));
+    assertEquals("", audit.findLogsByJobId(id, 1, 2).get(0).getMessage());
+    assertEquals(3, audit.findLogsByJobId(id, 10, 0).size());
+    memory.delete(id);
+    assertTrue(audit.findLogsByJobId(id, 2, 0).isEmpty());
   }
 
   interface Binding extends JobStoreContractFixture {

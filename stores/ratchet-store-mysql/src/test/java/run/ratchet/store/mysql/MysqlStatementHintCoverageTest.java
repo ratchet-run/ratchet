@@ -172,7 +172,8 @@ class MysqlStatementHintCoverageTest {
           audit.findLatestExecution(id).orElseThrow();
         });
     Instant now = Instant.now();
-    audit.appendLog(new JobLogEntity(id, now.minusSeconds(60), JobLogEntity.LogLevel.INFO, "done"));
+    audit.appendLogs(
+        List.of(new JobLogEntity(id, now.minusSeconds(60), JobLogEntity.LogLevel.INFO, "done")));
     assertEquals(1, audit.purgeLogsOlderThan(now));
     assertTrue(store.markJobSucceeded(id, "{}", String.class.getName(), now, now, 0L, 0L));
     assertEquals(1, fixture.archiveStore().archiveAndDeleteJobsBatch(List.of(id), "done", NODE));
