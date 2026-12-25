@@ -521,17 +521,14 @@ public final class SqlExecutionHistory {
         live.stream()
             .filter(log -> !log.getJobId().equals(stored.get(log.getId())))
             .map(log -> log.forStorage(owners.get(log.getJobId())))
+            // Job deletes lock in id order. On Oracle the insert itself waits for a deleted job.
+            .sorted(Comparator.comparing(row -> row.getJobId().toString()))
             .toList();
     int saved = live.size() - rows.size();
     if (rows.isEmpty()) return saved;
 
     if (codec != SqlDialectCodec.ORACLE) {
-      var ordered =
-          rows.stream()
-              .map(JobLogEntity::getJobId)
-              .distinct()
-              .sorted(Comparator.comparing(UUID::toString))
-              .toList();
+      var ordered = rows.stream().map(JobLogEntity::getJobId).distinct().toList();
       var locked = new HashSet<UUID>();
       for (int start = 0; start < ordered.size(); start += page) {
         var chunk = ordered.subList(start, Math.min(start + page, ordered.size()));
