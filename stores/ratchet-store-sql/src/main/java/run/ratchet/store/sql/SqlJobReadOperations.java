@@ -368,7 +368,7 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
           LEFT JOIN scheduler_recurring_job r
             ON br.owner_table = 'RECURRING' AND r.id = br.owner_job_id
           LEFT JOIN scheduler_job c
-            ON br.held_until IS NOT NULL AND c.job_id = br.owner_job_id
+            ON br.owner_table = 'QUEUE' AND br.held_until IS NOT NULL AND c.job_id = br.owner_job_id
           WHERE br.business_key = ?
           """;
       List<Object[]> rows =
@@ -378,7 +378,7 @@ public final class SqlJobReadOperations implements SqlJobCrudOperations.Reads {
       }
       Object[] row = rows.get(0);
       UUID id = RowValues.uuidOrNull(row[0]);
-      if (row[5] != null) {
+      if (BusinessKeyReservations.OWNER_TABLE_QUEUE.equals(row[1]) && row[5] != null) {
         return row[6] == null
             ? Optional.empty()
             : Optional.of(

@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.sqlserver;
 
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
+
 import jakarta.persistence.Query;
 import java.time.Instant;
 import java.util.Collections;
@@ -619,8 +621,8 @@ final class SqlserverJobTerminalOperations
   }
 
   @Override
-  public void deleteReservationByOwner(UUID id) {
-    reservations.deleteReservationByOwner(id);
+  public void deleteQueueReservation(UUID id) {
+    reservations.deleteReservationByOwner(id, OWNER_TABLE_QUEUE);
   }
 
   @Override
@@ -645,6 +647,6 @@ final class SqlserverJobTerminalOperations
       throw new IllegalStateException(
           "terminal success updated cold row but failed to remove hot row for job " + id);
     }
-    reservations.deleteReservationByOwner(id);
+    reservations.deleteReservationByOwner(id, OWNER_TABLE_QUEUE);
   }
 }

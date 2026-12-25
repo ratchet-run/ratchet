@@ -15,6 +15,8 @@
  */
 package run.ratchet.store.mysql;
 
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
+
 import jakarta.persistence.Query;
 import java.time.Instant;
 import java.util.Collections;
@@ -640,8 +642,8 @@ final class MysqlJobTerminalOperations
   }
 
   @Override
-  public void deleteReservationByOwner(UUID id) {
-    reservations.deleteReservationByOwner(id);
+  public void deleteQueueReservation(UUID id) {
+    reservations.deleteReservationByOwner(id, OWNER_TABLE_QUEUE);
   }
 
   @Override
@@ -661,7 +663,7 @@ final class MysqlJobTerminalOperations
         """
         DELETE q, br FROM scheduler_job_queue q
         LEFT JOIN scheduler_business_key_reservation br
-          ON br.owner_job_id = q.job_id
+          ON br.owner_job_id = q.job_id AND br.owner_table = 'QUEUE'
         WHERE q.job_id = ? AND q.status = 'RUNNING'
         """;
     int deleted =

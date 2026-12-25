@@ -171,7 +171,8 @@ final class PostgresqlBatchOperations implements BatchStore {
         for (String target :
             List.of(
                 "scheduler_job_queue WHERE job_id",
-                "scheduler_business_key_reservation WHERE owner_job_id")) {
+                "scheduler_business_key_reservation WHERE owner_table = 'QUEUE' AND"
+                    + " owner_job_id")) {
           var delete =
               NativeQueries.create(
                   ctx.em(), "DELETE FROM " + target + " IN (" + placeholders + ")");

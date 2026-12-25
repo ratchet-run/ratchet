@@ -25,6 +25,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static run.ratchet.store.entity.JobExecutionEntity.ORPHAN_RECOVERY_ERROR_MESSAGE;
+import static run.ratchet.store.util.BusinessKeyReservations.OWNER_TABLE_QUEUE;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
@@ -215,7 +216,7 @@ class OracleJobDeleteOperationsTest {
     order.verify(recheck).setParameter(2, UuidRawConverter.toBytes(eligible));
     order.verify(recheck).setParameter(3, UuidRawConverter.toBytes(stale));
     order.verify(recheck).getResultList();
-    order.verify(reservations).deleteReservationsByOwners(List.of(eligible));
+    order.verify(reservations).deleteReservationsByOwners(List.of(eligible), OWNER_TABLE_QUEUE);
     order.verify(jobDelete).setParameter(1, Timestamp.from(cutoff));
     order.verify(jobDelete).setParameter(2, UuidRawConverter.toBytes(eligible));
     order.verify(jobDelete).executeUpdate();

@@ -39,6 +39,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 import run.ratchet.api.JobStatus;
 import run.ratchet.store.BusinessKeyReservationConflictException;
 import run.ratchet.store.entity.JobEntity;
@@ -62,18 +63,20 @@ final class MongoBusinessKeyReservations {
 
   void syncForJob(ClientSession session, JobEntity job) {
     JobStatus status = StatusClassifier.effectiveStatus(job.getStatus());
+    String ownerTable = BusinessKeyReservations.ownerTableFor(job.getJobType());
     if (status == JobStatus.CANCELED) {
       ctx.businessKeyReservations()
-          .deleteOne(session, and(eq(OWNER_JOB_ID, job.getId()), exists(HELD_UNTIL, false)));
+          .deleteOne(
+              session,
+              and(
+                  eq(OWNER_JOB_ID, job.getId()),
+                  eq(OWNER_TABLE, ownerTable),
+                  exists(HELD_UNTIL, false)));
       return;
     }
-    releaseByOwner(session, job.getId());
+    releaseByOwner(session, job.getId(), ownerTable);
     if (StatusClassifier.isLiveStatus(status) && job.getBusinessKey() != null) {
-      reserve(
-          session,
-          job.getBusinessKey(),
-          job.getId(),
-          BusinessKeyReservations.ownerTableFor(job.getJobType()));
+      reserve(session, job.getBusinessKey(), job.getId(), ownerTable);
     }
   }
 
@@ -91,7 +94,7 @@ final class MongoBusinessKeyReservations {
       ctx.businessKeyReservations()
           .updateOne(
               session,
-              eq(OWNER_JOB_ID, ownerJobId),
+              queueReservations(eq(OWNER_JOB_ID, ownerJobId)),
               new Document(
                   "$set",
                   new Document(HELD_UNTIL, Date.from(keyHeldUntil))
@@ -101,7 +104,7 @@ final class MongoBusinessKeyReservations {
                           ((Number) claim.getOrDefault(CLAIM_SEQ, 0L)).longValue())));
       return;
     }
-    releaseByOwner(session, ownerJobId);
+    releaseByOwner(session, ownerJobId, BusinessKeyReservations.OWNER_TABLE_QUEUE);
     if (!StatusClassifier.isLiveStatus(status)) {
       return;
     }
@@ -129,15 +132,21 @@ final class MongoBusinessKeyReservations {
     }
   }
 
-  void releaseByOwner(ClientSession session, UUID ownerJobId) {
-    ctx.businessKeyReservations().deleteOne(session, eq(OWNER_JOB_ID, ownerJobId));
+  static Bson queueReservations(Bson filter) {
+    return and(filter, eq(OWNER_TABLE, BusinessKeyReservations.OWNER_TABLE_QUEUE));
+  }
+
+  void releaseByOwner(ClientSession session, UUID ownerJobId, String ownerTable) {
+    ctx.businessKeyReservations()
+        .deleteOne(session, and(eq(OWNER_JOB_ID, ownerJobId), eq(OWNER_TABLE, ownerTable)));
   }
 
   List<UUID> heldOwners(ClientSession session, List<UUID> ids) {
     List<UUID> held = new ArrayList<>();
     for (Document doc :
         ctx.businessKeyReservations()
-            .find(session, and(in(OWNER_JOB_ID, ids), exists(HELD_UNTIL, true)))) {
+            .find(
+                session, and(queueReservations(in(OWNER_JOB_ID, ids)), exists(HELD_UNTIL, true)))) {
       held.add(doc.get(OWNER_JOB_ID, UUID.class));
     }
     return held;
@@ -145,15 +154,17 @@ final class MongoBusinessKeyReservations {
 
   List<UUID> heldOwners() {
     List<UUID> held = new ArrayList<>();
-    for (Document doc : ctx.businessKeyReservations().find(exists(HELD_UNTIL, true))) {
+    for (Document doc :
+        ctx.businessKeyReservations().find(queueReservations(exists(HELD_UNTIL, true)))) {
       held.add(doc.get(OWNER_JOB_ID, UUID.class));
     }
     return held;
   }
 
-  void releaseByOwners(ClientSession session, List<UUID> ownerJobIds) {
+  void releaseByOwners(ClientSession session, List<UUID> ownerJobIds, String ownerTable) {
     if (!ownerJobIds.isEmpty()) {
-      ctx.businessKeyReservations().deleteMany(session, in(OWNER_JOB_ID, ownerJobIds));
+      ctx.businessKeyReservations()
+          .deleteMany(session, and(in(OWNER_JOB_ID, ownerJobIds), eq(OWNER_TABLE, ownerTable)));
     }
   }
 
@@ -183,7 +194,7 @@ final class MongoBusinessKeyReservations {
             return ctx.businessKeyReservations()
                     .deleteOne(
                         and(
-                            eq(OWNER_JOB_ID, jobId),
+                            queueReservations(eq(OWNER_JOB_ID, jobId)),
                             eq(HELD_CLAIM_SEQ, claimSeq),
                             exists(HELD_UNTIL)))
                     .getDeletedCount()
@@ -199,7 +210,8 @@ final class MongoBusinessKeyReservations {
     // withTransaction needs the original exception and its retry labels.
     return (int)
         ctx.businessKeyReservations()
-            .deleteMany(session, and(in(HELD_BY_NODE, nodeIds), exists(HELD_UNTIL)))
+            .deleteMany(
+                session, queueReservations(and(in(HELD_BY_NODE, nodeIds), exists(HELD_UNTIL))))
             .getDeletedCount();
   }
 
@@ -211,7 +223,8 @@ final class MongoBusinessKeyReservations {
           try {
             return (int)
                 ctx.businessKeyReservations()
-                    .deleteMany(and(in(HELD_BY_NODE, nodeIds), exists(HELD_UNTIL)))
+                    .deleteMany(
+                        queueReservations(and(in(HELD_BY_NODE, nodeIds), exists(HELD_UNTIL))))
                     .getDeletedCount();
           } catch (RuntimeException e) {
             throw ctx.translateTransientStoreException("release business key holds", e);
@@ -229,7 +242,7 @@ final class MongoBusinessKeyReservations {
             List<Object> ids = new ArrayList<>();
             for (Document row :
                 ctx.businessKeyReservations()
-                    .find(lt(HELD_UNTIL, Date.from(now)))
+                    .find(queueReservations(lt(HELD_UNTIL, Date.from(now))))
                     .projection(new Document(ID, 1))
                     .limit(limit)) {
               ids.add(row.get(ID));
@@ -237,7 +250,7 @@ final class MongoBusinessKeyReservations {
             if (ids.isEmpty()) return 0;
             return (int)
                 ctx.businessKeyReservations()
-                    .deleteMany(and(in(ID, ids), lt(HELD_UNTIL, Date.from(now))))
+                    .deleteMany(and(in(ID, ids), queueReservations(lt(HELD_UNTIL, Date.from(now)))))
                     .getDeletedCount();
           } catch (RuntimeException e) {
             throw ctx.translateTransientStoreException("delete expired business key holds", e);

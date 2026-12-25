@@ -220,7 +220,10 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
     List<String> heldNodeIds =
         ctx.businessKeyReservations()
             .distinct(
-                HELD_BY_NODE, and(in(HELD_BY_NODE, remaining), exists(HELD_UNTIL)), String.class)
+                HELD_BY_NODE,
+                MongoBusinessKeyReservations.queueReservations(
+                    and(in(HELD_BY_NODE, remaining), exists(HELD_UNTIL))),
+                String.class)
             .into(new ArrayList<>());
     remaining.removeAll(heldNodeIds);
     if (remaining.isEmpty()) {
@@ -243,7 +246,9 @@ final class MongoNodeLockOperations implements LockStore, NodeStore {
                     .aggregate(
                         session,
                         List.of(
-                            match(and(in(HELD_BY_NODE, remaining), exists(HELD_UNTIL))),
+                            match(
+                                MongoBusinessKeyReservations.queueReservations(
+                                    and(in(HELD_BY_NODE, remaining), exists(HELD_UNTIL)))),
                             group("$" + HELD_BY_NODE)))
                     .map(hold -> hold.getString(ID))
                     .into(new ArrayList<>());

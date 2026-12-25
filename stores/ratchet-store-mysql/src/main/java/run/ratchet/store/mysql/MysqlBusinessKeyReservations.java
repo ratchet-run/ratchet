@@ -106,7 +106,7 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
   protected String heldOwnersSql(String placeholders) {
     return """
     SELECT owner_job_id FROM scheduler_business_key_reservation
-    WHERE owner_job_id IN (%s) AND held_until IS NOT NULL
+    WHERE owner_job_id IN (%s) AND owner_table = 'QUEUE' AND held_until IS NOT NULL
     FOR UPDATE
     """
         .formatted(placeholders);
@@ -149,7 +149,7 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
   private static String releaseLockRead(String lock) {
     return """
     SELECT 1 FROM scheduler_business_key_reservation FORCE INDEX (PRIMARY)
-    WHERE business_key = ? AND owner_job_id = ? AND held_claim_seq = ?
+    WHERE business_key = ? AND owner_job_id = ? AND owner_table = 'QUEUE' AND held_claim_seq = ?
       AND held_until IS NOT NULL
     %s
     """
@@ -168,7 +168,7 @@ final class MysqlBusinessKeyReservations extends SqlBusinessKeyReservations {
   protected String deleteHoldSql(String predicate) {
     return """
     DELETE r FROM scheduler_business_key_reservation r FORCE INDEX (PRIMARY)
-    WHERE r.business_key = ? AND r.owner_job_id = ? AND r.held_claim_seq = ?
+    WHERE r.business_key = ? AND r.owner_job_id = ? AND r.owner_table = 'QUEUE' AND r.held_claim_seq = ?
       AND %s
     """
         .formatted(predicate);

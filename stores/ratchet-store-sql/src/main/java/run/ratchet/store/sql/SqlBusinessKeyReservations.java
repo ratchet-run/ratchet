@@ -74,27 +74,27 @@ public abstract class SqlBusinessKeyReservations {
 
   protected String heldOwnersSql(String placeholders) {
     return """
-        SELECT owner_job_id FROM scheduler_business_key_reservation
-        WHERE owner_job_id IN (%s) AND held_until IS NOT NULL
-        """
+    SELECT owner_job_id FROM scheduler_business_key_reservation
+    WHERE owner_job_id IN (%s) AND owner_table = 'QUEUE' AND held_until IS NOT NULL
+    """
         .formatted(placeholders);
   }
 
   protected String lockHoldsSql(String placeholders, String predicate) {
     return """
-        SELECT business_key, owner_job_id, held_claim_seq FROM scheduler_business_key_reservation
-        WHERE business_key IN (%s) AND %s
-        FOR UPDATE SKIP LOCKED
-        """
+    SELECT business_key, owner_job_id, held_claim_seq FROM scheduler_business_key_reservation
+    WHERE business_key IN (%s) AND %s
+    FOR UPDATE SKIP LOCKED
+    """
         .formatted(placeholders, predicate);
   }
 
   protected String deleteHoldSql(String predicate) {
     return """
-        DELETE FROM scheduler_business_key_reservation
-        WHERE business_key = ? AND owner_job_id = ? AND held_claim_seq = ?
-          AND %s
-        """
+    DELETE FROM scheduler_business_key_reservation
+    WHERE business_key = ? AND owner_job_id = ? AND owner_table = 'QUEUE' AND held_claim_seq = ?
+      AND %s
+    """
         .formatted(predicate);
   }
 
@@ -126,7 +126,7 @@ public abstract class SqlBusinessKeyReservations {
     }
 
     private String eligible() {
-      return "held_until IS NOT NULL AND " + comparison;
+      return "owner_table = 'QUEUE' AND held_until IS NOT NULL AND " + comparison;
     }
   }
 
@@ -143,10 +143,12 @@ public abstract class SqlBusinessKeyReservations {
     return deleteHoldSql(expiry.eligible());
   }
 
-  public int deleteReservationByOwner(UUID ownerJobId) {
-    String sql = "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id = ?";
+  public int deleteReservationByOwner(UUID ownerJobId, String ownerTable) {
+    String sql =
+        "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id = ? AND owner_table = ?";
     return NativeQueries.create(ctx.em(), sql)
         .setParameter(1, codec.uuid(ownerJobId))
+        .setParameter(2, ownerTable)
         .executeUpdate();
   }
 
@@ -167,17 +169,18 @@ public abstract class SqlBusinessKeyReservations {
     return held;
   }
 
-  public final void deleteReservationsByOwners(List<UUID> ownerJobIds) {
+  public final void deleteReservationsByOwners(List<UUID> ownerJobIds, String ownerTable) {
     if (ownerJobIds.isEmpty()) {
       return;
     }
     for (int start = 0; start < ownerJobIds.size(); start += OWNER_PAGE_SIZE) {
       deleteReservationsByOwnersChunk(
-          ownerJobIds.subList(start, Math.min(start + OWNER_PAGE_SIZE, ownerJobIds.size())));
+          ownerJobIds.subList(start, Math.min(start + OWNER_PAGE_SIZE, ownerJobIds.size())),
+          ownerTable);
     }
   }
 
-  protected void deleteReservationsByOwnersChunk(List<UUID> ownerJobIds) {
+  protected void deleteReservationsByOwnersChunk(List<UUID> ownerJobIds, String ownerTable) {
     String placeholders = String.join(",", Collections.nCopies(ownerJobIds.size(), "?"));
     String sql = deleteOwnersSql(placeholders);
     Query query = NativeQueries.create(ctx.em(), sql);
@@ -185,13 +188,13 @@ public abstract class SqlBusinessKeyReservations {
     for (UUID ownerJobId : ownerJobIds) {
       query.setParameter(parameter++, codec.uuid(ownerJobId));
     }
-    query.executeUpdate();
+    query.setParameter(parameter, ownerTable).executeUpdate();
   }
 
   protected String deleteOwnersSql(String placeholders) {
     return "DELETE FROM scheduler_business_key_reservation WHERE owner_job_id IN ("
         + placeholders
-        + ")";
+        + ") AND owner_table = ?";
   }
 
   public final void holdReservation(UUID id, Instant until, String nodeId, long claimSeq) {
@@ -199,7 +202,7 @@ public abstract class SqlBusinessKeyReservations {
         """
         UPDATE scheduler_business_key_reservation
         SET held_until = ?, held_by_node = ?, held_claim_seq = ?
-        WHERE owner_job_id = ?
+        WHERE owner_job_id = ? AND owner_table = 'QUEUE'
         """;
     NativeQueries.create(ctx.em(), sql)
         .setParameter(1, Timestamp.from(until))
@@ -224,7 +227,7 @@ public abstract class SqlBusinessKeyReservations {
             String selectSql =
                 """
                 SELECT business_key FROM scheduler_business_key_reservation
-                WHERE owner_job_id = ? AND held_claim_seq = ? AND held_until IS NOT NULL
+                WHERE owner_job_id = ? AND owner_table = 'QUEUE' AND held_claim_seq = ? AND held_until IS NOT NULL
                 """;
             List<?> keys =
                 NativeQueries.create(ctx.em(), selectSql)
@@ -280,15 +283,16 @@ public abstract class SqlBusinessKeyReservations {
               List<String> chunk =
                   nodeIds.subList(start, Math.min(start + OWNER_PAGE_SIZE, nodeIds.size()));
               var owners = codec.exactTextKeys(HELD_BY_NODE, chunk);
-              String predicate = "held_until IS NOT NULL AND " + owners.sql();
+              String predicate =
+                  "owner_table = 'QUEUE' AND held_until IS NOT NULL AND " + owners.sql();
               Query select =
                   NativeQueries.create(
                       ctx.em(),
                       """
-                          SELECT business_key, owner_job_id, held_claim_seq
-                          FROM scheduler_business_key_reservation
-                          WHERE %s
-                          """
+                      SELECT business_key, owner_job_id, held_claim_seq
+                      FROM scheduler_business_key_reservation
+                      WHERE %s
+                      """
                           .formatted(predicate));
               owners.bind(select, 1);
               List<?> keys = select.getResultList();
