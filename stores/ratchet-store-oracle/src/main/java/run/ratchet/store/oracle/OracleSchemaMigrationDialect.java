@@ -20,6 +20,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.regex.Pattern;
 import run.ratchet.store.migration.SchemaMigrationDialect;
 import run.ratchet.store.migration.SchemaMigrationException;
 import run.ratchet.store.migration.SchemaMigrator;
@@ -40,6 +41,9 @@ public class OracleSchemaMigrationDialect implements SchemaMigrationDialect {
   private static final int ORA_NAME_ALREADY_USED = 955;
   private static final int ORA_RESOURCE_BUSY = 54;
 
+  private static final Pattern USER_VIEW =
+      Pattern.compile("\\bFROM user_(tab_columns|tables|indexes|constraints)\\b");
+
   @Override
   public String id() {
     return "oracle";
@@ -49,7 +53,7 @@ public class OracleSchemaMigrationDialect implements SchemaMigrationDialect {
   public String migrationExecutionSql(Connection connection, SchemaMigrator.MigrationScript script)
       throws SQLException {
     if (!script.resourceName().endsWith("/V022__scheduler_key_character_widths.sql")) {
-      return script.sql();
+      return readCurrentSchema(script.sql());
     }
     // The consolidated schema already has the CLOB of V029. Oracle cannot change it back to
     // VARCHAR2.
@@ -64,6 +68,17 @@ public class OracleSchemaMigrationDialect implements SchemaMigrationDialect {
                 """)) {
       return columns.next() ? script.sql().replace(", tags VARCHAR2(512 CHAR)", "") : script.sql();
     }
+  }
+
+  /**
+   * Makes the checks of released scripts read the current schema. The {@code user_} views list the
+   * objects of the connected user, but the DDL of a script changes the current schema.
+   */
+  private static String readCurrentSchema(String sql) {
+    return USER_VIEW
+        .matcher(sql)
+        .replaceAll(
+            "FROM (SELECT * FROM all_$1 WHERE owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'))");
   }
 
   @Override
