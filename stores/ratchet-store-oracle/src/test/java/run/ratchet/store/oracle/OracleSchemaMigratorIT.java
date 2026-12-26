@@ -547,6 +547,54 @@ class OracleSchemaMigratorIT extends AbstractSchemaMigratorContract {
     assertEquals(1, new SchemaMigrator(administrator(), dialect()).migrate().appliedCount());
   }
 
+  @Test
+  void administratorCreatesTheSameSchemaAsTheOwner() throws Exception {
+    resetDatabase();
+    newMigrator().migrate();
+    List<String> expected = schemaObjects();
+    resetDatabase();
+
+    var migrator = new SchemaMigrator(administrator(), dialect());
+    assertEquals(migrator.discoverMigrations().size(), migrator.migrate().appliedCount());
+
+    assertEquals(expected, schemaObjects());
+  }
+
+  @Test
+  void administratorMigratesConsolidatedSchemaWithoutLedgerRows() throws Exception {
+    resetDatabase();
+    ScriptUtils.runInitScript(new JdbcDatabaseDelegate(CONTAINER, ""), "ddl/oracle-schema.sql");
+
+    var migrator = new SchemaMigrator(administrator(), dialect());
+    assertEquals(migrator.discoverMigrations().size(), migrator.migrate().appliedCount());
+  }
+
+  /** Lists the columns, indexes and named constraints of the Ratchet schema. */
+  private List<String> schemaObjects() throws SQLException {
+    List<String> objects = new ArrayList<>();
+    try (var connection = newJdbcConnection();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery(
+                """
+                SELECT 'column ' || table_name || '.' || column_name || ' ' || data_type
+                    || ' ' || nullable AS name FROM user_tab_columns
+                UNION ALL
+                SELECT 'index ' || index_name || ' ' || column_position || ' ' || column_name
+                  FROM user_ind_columns
+                 WHERE index_name NOT LIKE 'SYS\\_%' ESCAPE '\\' AND column_name NOT LIKE 'SYS\\_%' ESCAPE '\\'
+                UNION ALL
+                SELECT 'constraint ' || table_name || '.' || constraint_name FROM user_constraints
+                 WHERE generated = 'USER NAME'
+                ORDER BY name
+                """)) {
+      while (rows.next()) {
+        objects.add(rows.getString(1));
+      }
+    }
+    return objects;
+  }
+
   /** Connects as another user and selects the Ratchet schema. */
   private static DataSource administrator() throws SQLException {
     var administrator = mock(DataSource.class);

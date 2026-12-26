@@ -16,9 +16,13 @@
 package run.ratchet.store.oracle;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.util.List;
+import java.util.Locale;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.store.migration.SchemaMigrator;
 import run.ratchet.tck.store.JdbcDriverDataSource;
 
@@ -41,5 +45,33 @@ class OracleSchemaMigrationDiscoveryTest {
         migrations.stream().map(script -> script.version()).toList());
     assertEquals(
         "2862e471ae72a3e9c6d5182b6d1819d1af9e9055fbac0ee405bbedd0277ef5a2", v001.checksum());
+  }
+
+  @Test
+  void bundledScriptsNeverReadTheViewsOfTheConnectedUser() throws Exception {
+    var dialect = new OracleSchemaMigrationDialect();
+    var migrator =
+        new SchemaMigrator(
+            new JdbcDriverDataSource("jdbc:oracle:thin:@unused", "unused", "unused"), dialect);
+    for (var script : migrator.discoverMigrations()) {
+      // V022 needs a connection and does not read these views.
+      String sql =
+          script.version().equals("022")
+              ? script.sql()
+              : dialect.migrationExecutionSql(null, script);
+      String code = sql.replaceAll("(?m)--.*$", "").toLowerCase(Locale.ROOT);
+      assertFalse(
+          code.matches("(?s).*\\buser_(tab|ind|cons|obj|table|trig|seq).*"), script.resourceName());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"custom", "ddl/migrations/oracle/custom"})
+  void customScriptsRunAsWritten(String folder) throws Exception {
+    String sql = "SELECT user_tables.table_name, 'FROM user_tables' FROM user_tables";
+    var script =
+        new SchemaMigrator.MigrationScript("032", "custom", folder + "/V032__custom.sql", "", sql);
+
+    assertEquals(sql, new OracleSchemaMigrationDialect().migrationExecutionSql(null, script));
   }
 }
