@@ -123,6 +123,9 @@ public interface RecurringJobStore {
    * advances or is archived. SQL callers must retain the claim transaction. Custom stores must
    * implement this composite; separate enqueue/advance calls are not a fallback.
    *
+   * <p>As with {@link JobCrudStore#create}, each child's id must differ from the id of every other
+   * job and every recurring master.
+   *
    * <p>If {@link RecurringExecutionPlan#skipsWhileRunActive()} is true for a plan, look for a run
    * of the same schedule that is not terminal. Do that in the same transaction, after the ownership
    * check, with a read that sees every run committed before the claim. If there is one, insert no
@@ -283,6 +286,9 @@ public interface RecurringJobStore {
   /**
    * Inserts a new recurring definition row with its tags and returns its id. The definition and the
    * tags become visible together. Transaction attribute: {@code REQUIRED}.
+   *
+   * <p>The definition's id must differ from the id of every job and every other recurring master,
+   * because both use it to own their tags. The store does not check this.
    *
    * @param definition the definition to store; never {@code null}
    * @param tags the tags of the master, empty for none; duplicates collapse; never {@code null}
