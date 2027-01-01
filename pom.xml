@@ -190,7 +190,7 @@
     <infinispan.version>15.1.7.Final</infinispan.version>
     <hazelcast.version>5.7.0</hazelcast.version>
     <mongodb-driver.version>5.16.0</mongodb-driver.version>
-    <hibernate.version>6.6.50.Final</hibernate.version>
+    <hibernate.version>7.4.18.Final</hibernate.version>
     <jboss-logging.version>3.6.3.Final</jboss-logging.version>
     <maven-dependency-plugin.version>3.10.0</maven-dependency-plugin.version>
     <jacoco-maven-plugin.version>0.8.14</jacoco-maven-plugin.version>
