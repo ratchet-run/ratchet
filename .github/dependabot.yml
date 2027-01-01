@@ -32,8 +32,9 @@ version: 2
 #   * Netty           — Quarkus 3 and Vert.x 4 use Netty 4.1.
 #
 # Maven updates that need extra work, such as reformatting, new findings, or
-# documented test versions, have their own groups. A dependency joins the first
-# group it matches, so minor-and-patch must stay last.
+# documented test versions, have their own groups. Keep the "*" pattern in
+# minor-and-patch: Dependabot ranks a group without patterns above a group with
+# a wildcard pattern, so without it that group takes every update.
 
 updates:
   - package-ecosystem: maven
@@ -73,6 +74,8 @@ updates:
           - minor
           - patch
       minor-and-patch:
+        patterns:
+          - "*"
         update-types:
           - minor
           - patch
