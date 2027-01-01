@@ -22,6 +22,18 @@ version: 2
 # Major Maven version updates are ignored too. Several platforms are held at a
 # major version on purpose, so those upgrades are chosen by hand. Security
 # updates are not affected.
+#
+# Minor version updates are ignored for these platforms; patches still arrive:
+#   * Jakarta EE APIs — the defaults target EE 10, and the next minor of each
+#                       ignored API belongs to EE 11.
+#   * Quarkus         — held on the 3.20 LTS line. Its pom also repeats versions
+#                       that must match the Quarkus platform, so check those
+#                       copies in every grouped update.
+#   * Netty           — Quarkus 3 and Vert.x 4 use Netty 4.1.
+#
+# Maven updates that need extra work, such as reformatting, new findings, or
+# documented test versions, have their own groups. A dependency joins the first
+# group it matches, so minor-and-patch must stay last.
 
 updates:
   - package-ecosystem: maven
@@ -30,6 +42,36 @@ updates:
       interval: daily
     open-pull-requests-limit: 20
     groups:
+      spotless:
+        patterns:
+          - "com.diffplug.spotless:*"
+        update-types:
+          - minor
+          - patch
+      spotbugs:
+        patterns:
+          - "com.github.spotbugs:*"
+        update-types:
+          - minor
+          - patch
+      spring-boot:
+        patterns:
+          - "org.springframework.boot:*"
+        update-types:
+          - minor
+          - patch
+      mongodb:
+        patterns:
+          - "org.mongodb:*"
+        update-types:
+          - minor
+          - patch
+      micrometer:
+        patterns:
+          - "io.micrometer:*"
+        update-types:
+          - minor
+          - patch
       minor-and-patch:
         update-types:
           - minor
@@ -40,6 +82,27 @@ updates:
       - dependency-name: "*"
         update-types:
           - version-update:semver-major
+      - dependency-name: "jakarta.enterprise:jakarta.enterprise.cdi-api"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "jakarta.interceptor:jakarta.interceptor-api"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "jakarta.persistence:jakarta.persistence-api"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "jakarta.servlet:jakarta.servlet-api"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "jakarta.authentication:jakarta.authentication-api"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "io.quarkus:*"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "io.netty:*"
+        update-types:
+          - version-update:semver-minor
 
   - package-ecosystem: github-actions
     directory: /
