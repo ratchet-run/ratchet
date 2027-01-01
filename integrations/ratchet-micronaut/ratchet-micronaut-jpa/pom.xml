@@ -32,7 +32,7 @@
       <dependency>
         <groupId>io.micronaut.platform</groupId>
         <artifactId>micronaut-platform</artifactId>
-        <version>4.10.20</version>
+        <version>5.2.11</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
