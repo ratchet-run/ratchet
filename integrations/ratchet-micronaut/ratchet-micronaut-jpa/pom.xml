@@ -190,7 +190,7 @@
             <path>
               <groupId>io.micronaut.data</groupId>
               <artifactId>micronaut-data-processor</artifactId>
-              <version>4.14.5</version>
+              <version>.8.2</version>
             </path>
           </annotationProcessorPaths>
           <compilerArgs combine.self="override">
