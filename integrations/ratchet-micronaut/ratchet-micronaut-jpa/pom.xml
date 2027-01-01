@@ -144,7 +144,7 @@
     <dependency>
       <groupId>org.graalvm.sdk</groupId>
       <artifactId>nativeimage</artifactId>
-      <version>23.1.2</version>
+      <version>25.6.5.1</version>
       <scope>provided</scope>
     </dependency>
     <dependency>
