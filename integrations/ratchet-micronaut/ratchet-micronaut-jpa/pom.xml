@@ -185,7 +185,7 @@
             <path>
               <groupId>io.micronaut</groupId>
               <artifactId>micronaut-inject-java</artifactId>
-              <version>4.10.30</version>
+              <version>5.3.3</version>
             </path>
             <path>
               <groupId>io.micronaut.data</groupId>
