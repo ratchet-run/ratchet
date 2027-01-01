@@ -134,7 +134,8 @@ jobs:
                 response=$(gh api -H 'X-GitHub-Api-Version: 2026-03-10' "$endpoint/$request")
                 ;;
               *)
-                echo "::error::GitHub did not enqueue pull request #$PR_NUMBER."
+                reason=$(jq -r '.details.message // "no reason given" | gsub("[\r\n]+"; " ")' <<< "$response")
+                echo "::error::GitHub did not enqueue pull request #$PR_NUMBER: $reason"
                 exit 1
                 ;;
             esac
