@@ -122,7 +122,7 @@
     <jakarta.persistence-api.version>3.1.0</jakarta.persistence-api.version>
     <jakarta.json-api.version>2.1.0</jakarta.json-api.version>
     <jakarta.json.bind-api.version>3.0.0</jakarta.json.bind-api.version>
-    <jakarta.security.enterprise-api.version>3.0.0</jakarta.security.enterprise-api.version>
+    <jakarta.security.enterprise-api.version>4.0.0</jakarta.security.enterprise-api.version>
     <!--
       jakarta.servlet-api and jakarta.authentication-api are not used directly
       by the Jakarta Security carrier, but jakarta.security.enterprise-api 4.0.0
