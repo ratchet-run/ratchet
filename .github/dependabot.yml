@@ -18,6 +18,10 @@ version: 2
 #                                      11). Updates land out of band with
 #                                      Payara releases and require manual
 #                                      re-validation against omnifish.
+#
+# Major Maven version updates are ignored too. Several platforms are held at a
+# major version on purpose, so those upgrades are chosen by hand. Security
+# updates are not affected.
 
 updates:
   - package-ecosystem: maven
@@ -33,6 +37,9 @@ updates:
     ignore:
       - dependency-name: "org.jboss.shrinkwrap.resolver:*"
       - dependency-name: "fish.payara.arquillian:*"
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: /
