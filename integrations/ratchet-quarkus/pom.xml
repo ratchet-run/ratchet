@@ -36,7 +36,7 @@
     <quarkus.junit.version>5.12.2</quarkus.junit.version>
     <quarkus.mockito.version>5.16.1</quarkus.mockito.version>
     <quarkus.mssql.version>12.8.2.jre11</quarkus.mssql.version>
-    <quarkus.mysql.version>8.3.0</quarkus.mysql.version>
+    <quarkus.mysql.version>26.10.0</quarkus.mysql.version>
     <quarkus.oracle.version>23.6.0.24.10</quarkus.oracle.version>
     <quarkus.persistence.version>3.1.0</quarkus.persistence.version>
     <quarkus.postgresql.version>42.7.13</quarkus.postgresql.version>
