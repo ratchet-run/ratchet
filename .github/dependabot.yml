@@ -3,9 +3,9 @@ version: 2
 # Dependabot configuration for Ratchet.
 #
 # Three ecosystems are watched:
-#   * maven           — every reactor pom + the four ratchet-tck submodules.
-#                       Listed individually because each module declares at
-#                       least some dependencies of its own.
+#   * maven           — the root pom. Dependabot follows its <modules> to every
+#                       reactor pom. Listing modules as well repeats the work
+#                       for each one and runs past the job's time limit.
 #   * github-actions  — every reusable action pinned in .github/workflows/.
 #   * npm             — the VitePress documentation site under /website.
 #
@@ -21,43 +21,7 @@ version: 2
 
 updates:
   - package-ecosystem: maven
-    directories:
-      - /
-      - /ratchet-api
-      - /ratchet-security-jakarta
-      - /ratchet
-      - /stores/ratchet-store-core
-      - /stores/ratchet-store-sql
-      - /stores/ratchet-store-mysql
-      - /stores/ratchet-store-postgresql
-      - /stores/ratchet-store-oracle
-      - /stores/ratchet-store-sqlserver
-      - /stores/ratchet-store-mongodb
-      - /coordinators/ratchet-coordinator-common
-      - /coordinators/ratchet-coordinator-postgresql
-      - /coordinators/ratchet-coordinator-jms
-      - /coordinators/ratchet-coordinator-infinispan
-      - /coordinators/ratchet-coordinator-hazelcast
-      - /testing/ratchet-tck
-      - /testing/ratchet-tck/util
-      - /testing/ratchet-tck/store
-      - /testing/ratchet-tck/api
-      - /testing/ratchet-tck/jakarta
-      - /testing/ratchet-testsuite
-      - /testing/ratchet-testsuite-jpms
-      - /testing/ratchet-loadtest
-      - /observability/ratchet-micrometer
-      - /observability/ratchet-otel
-      - /ratchet-bom
-      - /testing/ratchet-coverage
-      - /integrations/ratchet-quarkus
-      - /integrations/ratchet-quarkus/core
-      - /integrations/ratchet-quarkus/core-deployment
-      - /integrations/ratchet-quarkus/runtime
-      - /integrations/ratchet-quarkus/deployment
-      - /integrations/ratchet-quarkus/mongodb
-      - /integrations/ratchet-quarkus/mongodb-deployment
-      - /integrations/ratchet-quarkus/integration-tests
+    directory: /
     schedule:
       interval: daily
     open-pull-requests-limit: 20
