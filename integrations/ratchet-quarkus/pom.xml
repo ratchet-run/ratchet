@@ -28,7 +28,7 @@
     <quarkus.asm.version>9.7.1</quarkus.asm.version>
     <quarkus.authentication.version>3.0.0</quarkus.authentication.version>
     <quarkus.awaitility.version>4.2.2</quarkus.awaitility.version>
-    <quarkus.cdi.version>4.1.0</quarkus.cdi.version>
+    <quarkus.cdi.version>5.0.0</quarkus.cdi.version>
     <quarkus.hibernate.version>6.6.44.Final</quarkus.hibernate.version>
     <quarkus.jboss-logging.version>3.6.1.Final</quarkus.jboss-logging.version>
     <quarkus.json-bind.version>3.0.1</quarkus.json-bind.version>
