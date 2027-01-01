@@ -32,7 +32,7 @@
       <dependency>
         <groupId>io.micronaut.platform</groupId>
         <artifactId>micronaut-platform</artifactId>
-        <version>4.10.20</version>
+        <version>4.10.28</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -144,7 +144,7 @@
     <dependency>
       <groupId>org.graalvm.sdk</groupId>
       <artifactId>nativeimage</artifactId>
-      <version>23.1.2</version>
+      <version>23.1.13.1</version>
       <scope>provided</scope>
     </dependency>
     <dependency>
@@ -185,7 +185,7 @@
             <path>
               <groupId>io.micronaut</groupId>
               <artifactId>micronaut-inject-java</artifactId>
-              <version>4.10.30</version>
+              <version>4.10.38</version>
             </path>
             <path>
               <groupId>io.micronaut.data</groupId>
