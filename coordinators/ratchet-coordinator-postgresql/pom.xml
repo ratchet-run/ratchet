@@ -99,7 +99,7 @@
         <dependency>
             <groupId>org.eclipse</groupId>
             <artifactId>yasson</artifactId>
-            <version>3.0.4</version>
+            <version>3.0.5</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -115,7 +115,7 @@
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-simple</artifactId>
-            <version>2.0.13</version>
+            <version>2.0.20</version>
             <scope>test</scope>
         </dependency>
         <!-- Weld SE: boots a real CDI container in-process to prove the coordinator deploys with
