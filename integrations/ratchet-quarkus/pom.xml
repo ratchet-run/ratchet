@@ -25,24 +25,24 @@
     <requiresQuarkusCore>[3.20,4)</requiresQuarkusCore>
     <quarkus.junit-internal.artifactId>quarkus-junit5-internal</quarkus.junit-internal.artifactId>
     <quarkus.test.app-schema-strategy>database.generation</quarkus.test.app-schema-strategy>
-    <quarkus.asm.version>9.7.1</quarkus.asm.version>
+    <quarkus.asm.version>9.11.1</quarkus.asm.version>
     <quarkus.authentication.version>3.0.0</quarkus.authentication.version>
-    <quarkus.awaitility.version>4.2.2</quarkus.awaitility.version>
+    <quarkus.awaitility.version>4.4.1</quarkus.awaitility.version>
     <quarkus.cdi.version>4.1.0</quarkus.cdi.version>
-    <quarkus.hibernate.version>6.6.44.Final</quarkus.hibernate.version>
-    <quarkus.jboss-logging.version>3.6.1.Final</quarkus.jboss-logging.version>
-    <quarkus.json-bind.version>3.0.1</quarkus.json-bind.version>
-    <quarkus.junit-platform.version>1.12.2</quarkus.junit-platform.version>
-    <quarkus.junit.version>5.12.2</quarkus.junit.version>
-    <quarkus.mockito.version>5.16.1</quarkus.mockito.version>
-    <quarkus.mssql.version>12.8.2.jre11</quarkus.mssql.version>
-    <quarkus.mysql.version>8.3.0</quarkus.mysql.version>
-    <quarkus.oracle.version>23.6.0.24.10</quarkus.oracle.version>
+    <quarkus.hibernate.version>6.6.59.Final</quarkus.hibernate.version>
+    <quarkus.jboss-logging.version>3.6.3.Final</quarkus.jboss-logging.version>
+    <quarkus.json-bind.version>3.0.4</quarkus.json-bind.version>
+    <quarkus.junit-platform.version>1.14.5</quarkus.junit-platform.version>
+    <quarkus.junit.version>5.14.5</quarkus.junit.version>
+    <quarkus.mockito.version>5.25.0</quarkus.mockito.version>
+    <quarkus.mssql.version>12.10.2.jre11</quarkus.mssql.version>
+    <quarkus.mysql.version>8.4.0</quarkus.mysql.version>
+    <quarkus.oracle.version>23.26.4.0.0</quarkus.oracle.version>
     <quarkus.persistence.version>3.1.0</quarkus.persistence.version>
-    <quarkus.postgresql.version>42.7.13</quarkus.postgresql.version>
-    <quarkus.protobuf.version>3.25.5</quarkus.protobuf.version>
+    <quarkus.postgresql.version>42.7.15</quarkus.postgresql.version>
+    <quarkus.protobuf.version>3.25.9</quarkus.protobuf.version>
     <brotli4j.version>1.24.0</brotli4j.version>
-    <vertx.version>4.5.35</vertx.version>
+    <vertx.version>4.5.38</vertx.version>
     <ratchet.version>${project.version}</ratchet.version>
     <ratchet.quarkus.artifactId>ratchet-quarkus</ratchet.quarkus.artifactId>
     <quarkus.sources>${project.basedir}/src</quarkus.sources>
@@ -215,7 +215,7 @@
         <groupId>com.fasterxml.jackson.core</groupId>
         <artifactId>jackson-core</artifactId>
         <!-- Deliberately above the platform's 2.18.2: GHSA-r7wm-3cxj-wff9 needs 2.18.8+. -->
-        <version>2.22.3</version>
+        <version>2.23.1</version>
       </dependency>
       <dependency>
         <groupId>com.google.protobuf</groupId>
@@ -349,7 +349,7 @@
       <dependency>
         <groupId>org.codehaus.plexus</groupId>
         <artifactId>plexus-utils</artifactId>
-        <version>3.6.1</version>
+        <version>3.7.0</version>
       </dependency>
       <dependency>
         <groupId>org.mongodb</groupId>
@@ -472,9 +472,9 @@
         <maven.compiler.release>21</maven.compiler.release>
         <maven.compiler.testRelease>21</maven.compiler.testRelease>
         <brotli4j.version>${quarkus4.brotli4j.version}</brotli4j.version>
-        <netty.version>${quarkus4.netty.version}</netty.version>
+        <netty.version>4.1.142.Final</netty.version>
         <vertx.version>${quarkus4.vertx.version}</vertx.version>
-        <micrometer.version>${quarkus4.micrometer.version}</micrometer.version>
+        <micrometer.version>1.18.1</micrometer.version>
         <quarkus.asm.version>${quarkus4.asm.version}</quarkus.asm.version>
         <quarkus.authentication.version>${quarkus4.authentication.version}</quarkus.authentication.version>
         <quarkus.awaitility.version>${quarkus4.awaitility.version}</quarkus.awaitility.version>
