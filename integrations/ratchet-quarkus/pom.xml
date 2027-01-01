@@ -33,7 +33,7 @@
     <quarkus.jboss-logging.version>3.6.1.Final</quarkus.jboss-logging.version>
     <quarkus.json-bind.version>3.0.1</quarkus.json-bind.version>
     <quarkus.junit-platform.version>1.12.2</quarkus.junit-platform.version>
-    <quarkus.junit.version>5.12.2</quarkus.junit.version>
+    <quarkus.junit.version>6.1.3</quarkus.junit.version>
     <quarkus.mockito.version>5.16.1</quarkus.mockito.version>
     <quarkus.mssql.version>12.8.2.jre11</quarkus.mssql.version>
     <quarkus.mysql.version>8.3.0</quarkus.mysql.version>
