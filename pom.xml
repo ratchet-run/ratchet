@@ -162,9 +162,9 @@
     <shrinkwrap-resolver.version>3.3.6</shrinkwrap-resolver.version>
     <wildfly.version>39.0.1.Final</wildfly.version>
     <wildfly-arquillian.version>5.1.0.Final</wildfly-arquillian.version>
-    <payara.version>6.2025.11</payara.version>
+    <payara.version>7.2026.12</payara.version>
     <!-- Payara Community 7 (Jakarta EE 11, JDK 21+) for the payara-ee11-managed testsuite profile. -->
-    <payara7.version>7.2026.9</payara7.version>
+    <payara7.version>7.2026.12</payara7.version>
     <payara-arquillian.version>4.0.alpha4</payara-arquillian.version>
     <!--
       Eclipse GlassFish 8 is the Jakarta EE 11 reference implementation
