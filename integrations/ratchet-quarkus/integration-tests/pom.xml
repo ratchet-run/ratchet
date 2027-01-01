@@ -21,7 +21,7 @@
   <name>Ratchet :: Quarkus Extension :: Integration Tests</name>
 
   <properties>
-    <rest-assured.version>5.5.1</rest-assured.version>
+    <rest-assured.version>5.5.7</rest-assured.version>
     <!-- Demo/test module only: never published. -->
     <maven.deploy.skip>true</maven.deploy.skip>
   </properties>
@@ -136,7 +136,7 @@
     <dependency>
       <groupId>com.google.guava</groupId>
       <artifactId>guava</artifactId>
-      <version>33.7.2-jre</version>
+      <version>33.8.0-jre</version>
       <scope>test</scope>
     </dependency>
     <dependency>

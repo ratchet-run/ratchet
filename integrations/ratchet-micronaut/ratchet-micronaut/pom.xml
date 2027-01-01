@@ -12,7 +12,7 @@
   <description>Run the Ratchet job scheduler in Micronaut 4.10 and 5 applications: engine wiring, configuration and lifecycle.</description>
   <properties>
     <jakarta.persistence-api.version>3.2.0</jakarta.persistence-api.version>
-    <micronaut.core.version>4.10.30</micronaut.core.version>
+    <micronaut.core.version>4.10.38</micronaut.core.version>
     <maven.compiler.proc>full</maven.compiler.proc>
   </properties>
   <dependencyManagement>
@@ -37,7 +37,7 @@
       <dependency>
         <groupId>io.micronaut.platform</groupId>
         <artifactId>micronaut-platform</artifactId>
-        <version>4.10.20</version>
+        <version>4.10.28</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -113,7 +113,7 @@
     <dependency>
       <groupId>org.eclipse</groupId>
       <artifactId>yasson</artifactId>
-      <version>3.0.4</version>
+      <version>3.0.5</version>
       <scope>runtime</scope>
     </dependency>
     <dependency>
@@ -153,7 +153,7 @@
     <dependency>
       <groupId>org.graalvm.sdk</groupId>
       <artifactId>nativeimage</artifactId>
-      <version>23.1.2</version>
+      <version>23.1.13.1</version>
       <scope>provided</scope>
     </dependency>
     <dependency>
