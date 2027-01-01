@@ -41,7 +41,7 @@
     <quarkus.persistence.version>3.1.0</quarkus.persistence.version>
     <quarkus.postgresql.version>42.7.13</quarkus.postgresql.version>
     <quarkus.protobuf.version>3.25.5</quarkus.protobuf.version>
-    <brotli4j.version>1.23.0</brotli4j.version>
+    <brotli4j.version>1.24.0</brotli4j.version>
     <vertx.version>4.5.35</vertx.version>
     <ratchet.version>${project.version}</ratchet.version>
     <ratchet.quarkus.artifactId>ratchet-quarkus</ratchet.quarkus.artifactId>
