@@ -21,7 +21,7 @@
   <name>Ratchet :: Quarkus Extension :: Integration Tests</name>
 
   <properties>
-    <rest-assured.version>5.5.1</rest-assured.version>
+    <rest-assured.version>7.0.1</rest-assured.version>
     <!-- Demo/test module only: never published. -->
     <maven.deploy.skip>true</maven.deploy.skip>
   </properties>
