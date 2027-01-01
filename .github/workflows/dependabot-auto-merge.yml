@@ -93,8 +93,9 @@ jobs:
           PR_NUMBER: ${{ needs.eligibility.outputs.number }}
           EXPECTED_HEAD: ${{ needs.eligibility.outputs.head }}
         run: |
-          # shellcheck disable=SC2016 # GraphQL variables, not shell ones.
           set -euo pipefail
+          # The $ names in the queries are GraphQL variables.
+          # shellcheck disable=SC2016
           pull=$(GH_TOKEN=$READ_TOKEN gh api graphql \
             -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
             -f query='query($owner: String!, $name: String!, $number: Int!) {
@@ -108,6 +109,7 @@ jobs:
           fi
           # The REST merge-async endpoint refuses GitHub App tokens with "Enqueuer is not
           # authorized to merge". See https://github.com/github/gh-stack/issues/497.
+          # shellcheck disable=SC2016
           GH_TOKEN=$QUEUE_TOKEN gh api graphql \
             -f id="$(jq -r '.id' <<< "$pull")" -f head="$EXPECTED_HEAD" \
             -f query='mutation($id: ID!, $head: GitObjectID!) {
