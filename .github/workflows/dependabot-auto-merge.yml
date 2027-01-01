@@ -82,63 +82,37 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
+          permission-merge-queues: write
+          permission-pull-requests: write
 
       - name: Add the verified head to the merge queue
         if: steps.current.outputs.eligible == 'true'
-        id: submit
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          READ_TOKEN: ${{ github.token }}
+          QUEUE_TOKEN: ${{ steps.app.outputs.token }}
           PR_NUMBER: ${{ needs.eligibility.outputs.number }}
           EXPECTED_HEAD: ${{ needs.eligibility.outputs.head }}
         run: |
+          # shellcheck disable=SC2016 # GraphQL variables, not shell ones.
           set -euo pipefail
-          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge-async"
-          result=0
-          output=$(gh api --include --method PUT -H 'X-GitHub-Api-Version: 2026-03-10' "$endpoint" \
-            -f sha="$EXPECTED_HEAD" -f merge_action=merge_queue -F bypass_rules=false) || result=$?
-          response=${output#*$'\r\n\r\n'}
-          if (( result != 0 )); then
-            status=${output%%$'\r\n'*}
-            if [[ $status != HTTP/*' 409 '* ]]; then
-              exit 1
-            fi
-            response=${output#*$'\r\n\r\n'}
-            if ! jq -e --arg head "$EXPECTED_HEAD" '
-              .status == "pending" and .details.expected_head_sha == $head and
-              .details.merge_action == "merge_queue" and .details.bypass_rules == false
-            ' <<< "$response" > /dev/null; then
-              echo "outcome=existing-request" >> "$GITHUB_OUTPUT"
-              echo "::notice::Another merge request is pending. This run did not submit or verify a queue entry."
-              exit 0
-            fi
-            echo "Waiting for an existing queue request for pull request #$PR_NUMBER at $EXPECTED_HEAD."
+          pull=$(GH_TOKEN=$READ_TOKEN gh api graphql \
+            -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
+            -f query='query($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) { id state isInMergeQueue }
+              }
+            }' --jq '.data.repository.pullRequest')
+          if jq -e '.state == "MERGED" or .isInMergeQueue' <<< "$pull" > /dev/null; then
+            echo "::notice::Pull request #$PR_NUMBER is already merged or in the merge queue."
+            exit 0
           fi
-          for attempt in {0..12}; do
-            case "$(jq -r '.status' <<< "$response")" in
-              enqueued)
-                echo "outcome=enqueued" >> "$GITHUB_OUTPUT"
-                echo "Pull request #$PR_NUMBER entered the merge queue."
-                exit 0
-                ;;
-              merged)
-                echo "outcome=already-merged" >> "$GITHUB_OUTPUT"
-                echo "Pull request #$PR_NUMBER was already merged."
-                exit 0
-                ;;
-              pending)
-                if (( attempt == 12 )); then
-                  break
-                fi
-                request=$(jq -er '.details.uuid | select(test("^[0-9a-f-]{36}$"))' <<< "$response")
-                sleep 5
-                response=$(gh api -H 'X-GitHub-Api-Version: 2026-03-10' "$endpoint/$request")
-                ;;
-              *)
-                reason=$(jq -r '.details.message // "no reason given" | gsub("[\r\n]+"; " ")' <<< "$response")
-                echo "::error::GitHub did not enqueue pull request #$PR_NUMBER: $reason"
-                exit 1
-                ;;
-            esac
-          done
-          echo "::error::The request did not reach a terminal state. Check the queue before retrying."
-          exit 1
+          # The REST merge-async endpoint refuses GitHub App tokens with "Enqueuer is not
+          # authorized to merge". See https://github.com/github/gh-stack/issues/497.
+          GH_TOKEN=$QUEUE_TOKEN gh api graphql \
+            -f id="$(jq -r '.id' <<< "$pull")" -f head="$EXPECTED_HEAD" \
+            -f query='mutation($id: ID!, $head: GitObjectID!) {
+              enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) {
+                mergeQueueEntry { position }
+              }
+            }' > /dev/null
+          echo "Pull request #$PR_NUMBER entered the merge queue."
