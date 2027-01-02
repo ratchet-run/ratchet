@@ -51,7 +51,7 @@
       <dependency>
         <groupId>io.micronaut.platform</groupId>
         <artifactId>micronaut-platform</artifactId>
-        <version>4.10.20</version>
+        <version>4.10.28</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -120,7 +120,7 @@
             <path>
               <groupId>io.micronaut</groupId>
               <artifactId>micronaut-inject-java</artifactId>
-              <version>4.10.30</version>
+              <version>4.10.38</version>
             </path>
           </annotationProcessorPaths>
           <compilerArgs combine.self="override">
