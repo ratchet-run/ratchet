@@ -19,7 +19,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 JAVA = [17, 21]
-BOOT = ["3.5.16", "4.1.1"]
+BOOT = ["3.5.16", "4.2.1"]
 SERVERS = ["wildfly-managed", "wildfly-ee11-managed", "payara-managed", "payara-ee11-managed",
            "openliberty-managed", "openliberty-ee11-managed", "glassfish-managed"]
 DATABASES = ["mysql", "postgresql", "mongodb", "oracle", "sqlserver"]
@@ -60,8 +60,8 @@ LANES = {
                        # Releases compile on Java 21, so this row stages on 21 and runs on 17 (issue #294).
                        [{"java": 17, "stage_java": 21, "boot": "3.5.16", "store": "postgresql", "provider": "default"}],
     "spring_micrometer": [{"boot": "3.5.16", "mode": "jvm"},
-                          {"boot": "4.1.1", "mode": "jvm"},
-                          {"boot": "4.1.1", "mode": "native"}],
+                          {"boot": "4.2.1", "mode": "jvm"},
+                          {"boot": "4.2.1", "mode": "native"}],
     "spring_native": [{"boot": boot, "store": store} for boot in BOOT for store in DATABASES],
     "micronaut_consumer": [{"lane": lane, "java": java, "store": store}
                            for lane, java in MICRONAUT_VERSIONS for store in MICRONAUT_STORES],

@@ -307,7 +307,7 @@ class SpringCacheWorkflowTest(unittest.TestCase):
             formatter = ['mvn', '-B', '-ntp', '-N', '-f', consumer + '/sql/pom.xml',
                          '-Dspring-boot.version=' + versions[-1], 'spotless:check']
             expected = []
-            for version, profiles in [('3.5.16', 'runtime'), ('4.1.1', 'runtime,runtime-boot4'),
+            for version, profiles in [('3.5.16', 'runtime'), ('4.2.1', 'runtime,runtime-boot4'),
                                       ('4.2.0', 'runtime,runtime-boot4')]:
                 runtime = ['mvn', '-B', '-ntp', '-f', consumer + '/pom.xml',
                            '-pl', ':sql-consumer,:mongodb-consumer', '-am',
