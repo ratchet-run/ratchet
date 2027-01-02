@@ -21,7 +21,8 @@
   thoroughly. Keeping it out avoids a third overlapping suppression surface.
 
   Quarkus core records one native-image type-remapping false positive by instance
-  hash in its module-local spotbugs-native-substitution.xml. To accept another
+  hash in its module-local spotbugs-native-substitution.xml, and the ratchet module
+  records its false positives in spotbugs-false-positives.xml. To accept another
   finding without fixing it, generate a SpotBugs result XML and reference
   it via <excludeBugsFile> (hash-based, so it never masks a NEW bug in the same
   method) — do not add broad method/class Match excludes here.
