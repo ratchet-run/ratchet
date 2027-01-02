@@ -14,7 +14,7 @@
     <dependency>
       <groupId>io.micronaut</groupId>
       <artifactId>micronaut-core-processor</artifactId>
-      <version>4.10.30</version>
+      <version>4.10.38</version>
       <scope>provided</scope>
     </dependency>
   </dependencies>
