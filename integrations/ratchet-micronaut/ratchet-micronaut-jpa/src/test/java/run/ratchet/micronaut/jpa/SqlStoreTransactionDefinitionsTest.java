@@ -25,10 +25,11 @@ import io.micronaut.transaction.TransactionStatus;
 import java.lang.reflect.InvocationTargetException;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
 import run.ratchet.tck.store.sql.SqlStoreTransactionInventory;
 
 class SqlStoreTransactionDefinitionsTest {
-  @org.junit.jupiter.api.Test
+  @Test
   void resolvesEveryStoreSpiSignatureWithAnActiveTransaction() throws Exception {
     var composite = SqlStoreTransactionInventory.composite();
     var constructor = Class.forName(composite.getName() + "Impl").getDeclaredConstructor();

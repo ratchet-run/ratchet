@@ -28,6 +28,8 @@ import java.util.Optional;
 import java.util.UUID;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -38,8 +40,8 @@ import run.ratchet.api.exception.RatchetTransientStoreException;
 
 class RatchetTransactionalStoreProxyTest {
 
-  @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
   void rollbackFailurePreservesTransientStoreClassificationOnly(boolean transientFailure) {
     var manager = mock(PlatformTransactionManager.class);
     var status = mock(TransactionStatus.class);
