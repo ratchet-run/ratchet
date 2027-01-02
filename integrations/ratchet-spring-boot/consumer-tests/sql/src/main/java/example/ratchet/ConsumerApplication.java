@@ -21,11 +21,13 @@ import java.time.Duration;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import run.ratchet.api.JobSchedulerService;
 
-@org.springframework.context.annotation.Import(NativeVerification.class)
+@Import(NativeVerification.class)
 @SpringBootApplication
 public class ConsumerApplication {
   public static void main(String[] args) throws Exception {
@@ -33,7 +35,7 @@ public class ConsumerApplication {
   }
 
   @Bean
-  @org.springframework.core.annotation.Order(-200)
+  @Order(-200)
   ApplicationRunner verifyAutomaticDiscovery(
       JobSchedulerService scheduler, Environment environment) {
     return args -> {

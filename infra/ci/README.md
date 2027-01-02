@@ -150,7 +150,7 @@ runs the consumer on Java 17, matching how releases are built. Pull requests kee
 that row as its own group, so it runs whenever the PostgreSQL consumer rows are selected.
 
 The `spring_micrometer` lane is never reduced. It keeps both Boot JVM cells and
-the Boot 4.1.1 native cell whenever selected.
+the Boot 4.2.1 native cell whenever selected.
 
 Run locally from the repository root with a newline-separated list of changed
 repository-relative paths, or select the full matrix:

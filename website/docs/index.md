@@ -31,7 +31,7 @@ features:
   - title: Query and report
     details: "Read job and cluster state through a typed query service. Filter by principal, page large result sets, and build operational views without reaching into the store."
   - title: Spring Boot starters
-    details: "Use Spring beans, application transactions, and Boot configuration. SQL and MongoDB starters target Boot 3.5 and 4.1 on Java 17 and 21, with Boot-controlled virtual threads on 21."
+    details: "Use Spring beans, application transactions, and Boot configuration. SQL and MongoDB starters target Boot 3.5 and 4.2 on Java 17 and 21, with Boot-controlled virtual threads on 21."
     link: /deployment/spring-boot
     linkText: Try the Spring Boot quickstart
 ---

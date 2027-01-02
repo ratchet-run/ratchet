@@ -53,8 +53,8 @@ class IsolationCheckTest {
     when(em.createNativeQuery("SHOW transaction_isolation")).thenReturn(query8);
   }
 
-  @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings = {"READ-COMMITTED", "REPEATABLE-READ"})
+  @ParameterizedTest
+  @ValueSource(strings = {"READ-COMMITTED", "REPEATABLE-READ"})
   void acceptsEverySupportedIsolation(String actual) {
     when(query8.getSingleResult()).thenReturn(actual);
     IsolationCheck.verifySupported(

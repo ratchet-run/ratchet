@@ -137,6 +137,18 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>com.github.spotbugs</groupId>
+                <artifactId>spotbugs-maven-plugin</artifactId>
+                <configuration>
+                    <!-- Exact findings reviewed as false positives; any other finding fails the build. -->
+                    <excludeBugsFile>${project.basedir}/spotbugs-false-positives.xml</excludeBugsFile>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
     <profiles>
         <!-- Adds META-INF/versions/25, where the lambda reader uses the JDK's class file API instead of
              ASM. Unit tests run on target/classes and never load it, so the IT runs on the JAR. -->

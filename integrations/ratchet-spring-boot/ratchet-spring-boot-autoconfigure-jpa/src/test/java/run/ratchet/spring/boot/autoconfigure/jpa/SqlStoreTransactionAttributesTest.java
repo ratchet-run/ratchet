@@ -17,12 +17,13 @@ package run.ratchet.spring.boot.autoconfigure.jpa;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import org.junit.jupiter.api.Test;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import run.ratchet.tck.store.sql.SqlStoreTransactionInventory;
 
 class SqlStoreTransactionAttributesTest {
-  @org.junit.jupiter.api.Test
+  @Test
   void resolvesEveryStoreSpiSignature() throws Exception {
     var source = new AnnotationTransactionAttributeSource();
     var composite = SqlStoreTransactionInventory.composite();

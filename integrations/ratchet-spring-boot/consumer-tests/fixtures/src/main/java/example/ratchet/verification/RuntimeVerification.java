@@ -30,6 +30,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Scope;
+import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import run.ratchet.api.JobSchedulerService;
 import run.ratchet.ri.core.DrainController;
@@ -62,7 +63,7 @@ public class RuntimeVerification {
   }
 
   @Bean
-  @org.springframework.core.annotation.Order(-30)
+  @Order(-30)
   ApplicationRunner verifyDrain(
       Environment environment, JobSchedulerService scheduler, DrainJob job) {
     return args -> {

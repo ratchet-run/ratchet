@@ -37,6 +37,9 @@ import java.util.Arrays;
 import java.util.Locale;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 import org.springframework.aot.generate.GeneratedFiles.Kind;
 import org.springframework.aot.generate.GenerationContext;
@@ -203,8 +206,8 @@ class RatchetJpaAotProcessorTest {
     }
   }
 
-  @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.EnumSource(
+  @ParameterizedTest
+  @EnumSource(
       value = SqlStoreVendor.class,
       names = {"ORACLE", "SQLSERVER"})
   void contributesVendorSpecificLobOrCharsetMetadata(SqlStoreVendor vendor) throws Exception {
@@ -262,8 +265,8 @@ class RatchetJpaAotProcessorTest {
   }
 
   @Test
-  void copiesApplicationOwnedMappingWithoutPersistingJarUrls(
-      @org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+  void copiesApplicationOwnedMappingWithoutPersistingJarUrls(@TempDir Path directory)
+      throws Exception {
     var mapping = directory.resolve("orm.xml");
     String xml =
         "<entity-mappings xmlns=\"https://jakarta.ee/xml/ns/persistence/orm\" version=\"3.1\"/>";

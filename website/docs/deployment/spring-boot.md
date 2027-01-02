@@ -1,16 +1,16 @@
 ---
 title: Spring Boot
-description: Run persistent Ratchet jobs in Spring Boot 3.5 and 4.1 with SQL or MongoDB, Java 17 or 21, application transactions, and optional virtual threads.
+description: Run persistent Ratchet jobs in Spring Boot 3.5 and 4.2 with SQL or MongoDB, Java 17 or 21, application transactions, and optional virtual threads.
 ---
 
 # Spring Boot
 
-Ratchet runs in Spring Boot 3.5 and 4.1 applications on Java 17 or later. The SQL starter uses the application's existing datasource, entity-manager factory, and transaction manager. The MongoDB starter uses Boot's configured Mongo client and database factory.
+Ratchet runs in Spring Boot 3.5 and 4.2 applications on Java 17 or later. The SQL starter uses the application's existing datasource, entity-manager factory, and transaction manager. The MongoDB starter uses Boot's configured Mongo client and database factory.
 
 ## SQL quickstart
 
 Start with a normal Spring Boot application and its Boot parent or BOM. The starter POMs default to
-**4.1.1**. An application BOM still selects its own Boot version; **3.5.16** is a separate
+**4.2.1**. An application BOM still selects its own Boot version; **3.5.16** is a separate
 compatibility target. Set the Ratchet version in your application's Maven properties:
 
 ```xml
@@ -59,8 +59,8 @@ provider. You do not need to add `spring-boot-starter-data-jpa` separately. Your
 Boot BOM selects Spring and Hibernate versions. Ratchet adds its own entity metadata without
 replacing application entities, converters, mappings, or JPA properties.
 
-For deployment, select a Boot BOM with the security fixes your application requires. Boot 4.1.1
-resolves Spring Framework 7.0.9 and Spring Data JPA 4.1.1, including fixes for
+For deployment, select a Boot BOM with the security fixes your application requires. Boot 4.2.1
+resolves Spring Framework 7.1.1 and Spring Data JPA 4.2.1. Neither version is in the affected ranges for
 [Sort validation](https://spring.io/security/cve-2026-47834/),
 [SpEL exponentiation](https://spring.io/security/cve-2026-47886/),
 [data-binding list growth](https://spring.io/security/cve-2026-59282/), and
@@ -227,8 +227,8 @@ Use the Mongo starter with Boot's usual Mongo configuration:
 
 ### Keep the MongoDB driver modules aligned
 
-The current MongoDB compatibility baseline requires driver **5.17.0**. Boot 4.1.1
-selects 5.8.1 and Boot 3.5.16 selects 5.5.2 by default, so applications using either
+The current MongoDB compatibility baseline requires driver **5.17.0**. Boot 4.2.1
+selects 5.13.0 and Boot 3.5.16 selects 5.5.2 by default, so applications using either
 Boot BOM or parent must import the official MongoDB driver BOM in their
 `dependencyManagement`. It manages `bson`, `bson-record-codec`, `mongodb-driver-core`,
 `mongodb-driver-sync`, `mongodb-driver-reactivestreams`, and `mongodb-crypt` together.
@@ -253,12 +253,12 @@ Applications that use the Spring Boot parent can add this import:
 Applications that import `spring-boot-dependencies` instead of using the parent must list
 `mongodb-driver-bom` **before** that Boot BOM in the same `dependencyManagement` block. Maven
 keeps the first imported management entry for a shared coordinate; reversing the order leaves
-Boot's 5.8.1 driver selection in place. Confirm the resolved versions with
+Boot's 5.13.0 driver selection in place. Confirm the resolved versions with
 `mvn dependency:tree -Dincludes=org.mongodb` after applying application-specific BOMs.
 
 ### Connection configuration
 
-Spring Boot 4.1 uses the `spring.mongodb` prefix:
+Spring Boot 4.2 uses the `spring.mongodb` prefix:
 
 ```properties
 spring.mongodb.uri=mongodb://localhost:27017/orders
@@ -451,7 +451,7 @@ with the same setting.
 
 ## Native images
 
-The native CI matrix targets Boot 3.5.16 and 4.1.1 on GraalVM 25 for all five stores.
+The native CI matrix targets Boot 3.5.16 and 4.2.1 on GraalVM 25 for all five stores.
 Ratchet's generated JVM AOT and native-image SQL metadata both use Hibernate. Install exactly one
 Ratchet SQL store artifact when running `process-aot`, building a native image, or enabling
 `spring.aot.enabled`; the executable still validates the actual database vendor at startup.
@@ -497,8 +497,8 @@ assertions remain in the JVM process.
 | Runtime | Java | Databases | Execution |
 | --- | --- | --- | --- |
 | Boot 3.5.16 | 17 and 21 | PostgreSQL, MySQL, Oracle, SQL Server, MongoDB | JVM |
-| Boot 4.1.1 | 17 and 21 | PostgreSQL, MySQL, Oracle, SQL Server, MongoDB | JVM |
-| Boot 3.5.16 and 4.1.1 | GraalVM 25 | PostgreSQL, MySQL, Oracle, SQL Server, MongoDB | Native executable CI matrix |
+| Boot 4.2.1 | 17 and 21 | PostgreSQL, MySQL, Oracle, SQL Server, MongoDB | JVM |
+| Boot 3.5.16 and 4.2.1 | GraalVM 25 | PostgreSQL, MySQL, Oracle, SQL Server, MongoDB | Native executable CI matrix |
 | EclipseLink 5.0.1 / JPA 3.2, both Boot versions | 17 and 21 | PostgreSQL | JVM; Hibernate excluded |
 
 MongoDB entries in this matrix select driver **5.17.0**, using the required
