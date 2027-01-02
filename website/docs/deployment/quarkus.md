@@ -304,7 +304,7 @@ quarkus.mongodb.database=ratchet
 
 ### Align the MongoDB driver family
 
-Ratchet's MongoDB compatibility baseline uses driver **5.16.0** on both Quarkus
+Ratchet's MongoDB compatibility baseline uses driver **5.17.0** on both Quarkus
 generations. Import MongoDB's driver BOM **before** the Quarkus platform BOM in
 the application's dependency management. This example uses the Quarkus 3.20.6.2
 platform BOM. For the Quarkus 4 extension, use its 4.0.1 platform BOM.
@@ -315,7 +315,7 @@ platform BOM. For the Quarkus 4 extension, use its 4.0.1 platform BOM.
     <dependency>
       <groupId>org.mongodb</groupId>
       <artifactId>mongodb-driver-bom</artifactId>
-      <version>5.16.0</version>
+      <version>5.17.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
