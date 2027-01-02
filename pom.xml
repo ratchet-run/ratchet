@@ -142,6 +142,8 @@
     <maven-compiler-plugin.version>3.16.0</maven-compiler-plugin.version>
     <maven-surefire-plugin.version>3.7.0</maven-surefire-plugin.version>
     <maven-failsafe-plugin.version>3.7.0</maven-failsafe-plugin.version>
+    <!-- Default for the Failsafe setting in pluginManagement; -DskipTests overrides it. -->
+    <skipTests>false</skipTests>
     <maven-jar-plugin.version>3.5.1</maven-jar-plugin.version>
     <maven-war-plugin.version>3.5.1</maven-war-plugin.version>
     <maven-source-plugin.version>3.5.0</maven-source-plugin.version>
@@ -1145,6 +1147,8 @@
           <artifactId>maven-failsafe-plugin</artifactId>
           <version>${maven-failsafe-plugin.version}</version>
           <configuration>
+            <!-- Failsafe 3.6.0 and later ignore -DskipTests unless it is set here. -->
+            <skipTests>${skipTests}</skipTests>
             <useModulePath>false</useModulePath>
           </configuration>
         </plugin>
