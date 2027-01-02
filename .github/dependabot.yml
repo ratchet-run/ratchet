@@ -34,7 +34,8 @@ version: 2
 #
 # Maven and its wrapper are ignored because of that skipped folder: Dependabot
 # runs Maven to update them, and Maven fails when a module is missing. Update
-# .mvn/wrapper by hand. Security updates are not affected.
+# them by hand with the wrapper:wrapper goal, which rewrites .mvn/wrapper, mvnw
+# and mvnw.cmd. Security updates are not affected.
 #
 # Maven updates that need extra work, such as reformatting, new findings, or
 # documented test versions, have their own groups. Keep the "*" pattern in
