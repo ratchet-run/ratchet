@@ -1,0 +1,157 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<BugCollection version="4.10.5" sequence="0" timestamp="0" analysisTimestamp="0">
+  <!--
+  False positives reported by SpotBugs 4.10.5. Each finding has its reason above it.
+
+  This file matches findings by instance hash. Do not replace an entry with a class, method,
+  or bug-pattern exclusion. New findings must continue to fail the build.
+-->
+  <!-- The lock is taken immediately before the try block whose finally releases it. -->
+  <BugInstance instanceOccurrenceNum="0" instanceHash="abc9884ca8730a7e689fa81a6616e309" cweid="833" rank="17" abbrev="CWO" category="MT_CORRECTNESS" priority="3" type="CWO_CLOSED_WITHOUT_OPENED" instanceOccurrenceMax="0">
+    <ShortMessage>Method releases lock without opening it</ShortMessage>
+    <LongMessage>run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.onShutdown() releases lock without acquiring it in the first place</LongMessage>
+    <Class classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" classAnnotationNames="jakarta.enterprise.context.ApplicationScoped" primary="true">
+      <SourceLine classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="71" end="684" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java">
+        <Message>At DefaultRatchetLifecycle.java:[lines 71-684]</Message>
+      </SourceLine>
+      <Message>In class run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle</Message>
+    </Class>
+    <Method isStatic="false" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" signature="()V" name="onShutdown" classAnnotationNames="jakarta.annotation.PreDestroy" primary="true">
+      <SourceLine endBytecode="206" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="625" end="667" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java" startBytecode="0" />
+      <Message>In method run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.onShutdown()</Message>
+    </Method>
+    <SourceLine endBytecode="298" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="658" end="658" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java" startBytecode="298" primary="true">
+      <Message>At DefaultRatchetLifecycle.java:[line 658]</Message>
+    </SourceLine>
+  </BugInstance>
+  <!-- The lock is taken immediately before each try block whose finally releases it. -->
+  <BugInstance instanceOccurrenceNum="0" instanceHash="918190fe310764d0789c13e7a21c98b1" cweid="833" rank="17" abbrev="CWO" category="MT_CORRECTNESS" priority="3" type="CWO_CLOSED_WITHOUT_OPENED" instanceOccurrenceMax="0">
+    <ShortMessage>Method releases lock without opening it</ShortMessage>
+    <LongMessage>run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.prepare() releases lock without acquiring it in the first place</LongMessage>
+    <Class classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" classAnnotationNames="jakarta.enterprise.context.ApplicationScoped" primary="true">
+      <SourceLine classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="71" end="684" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java">
+        <Message>At DefaultRatchetLifecycle.java:[lines 71-684]</Message>
+      </SourceLine>
+      <Message>In class run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle</Message>
+    </Class>
+    <Method isStatic="false" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" signature="()Z" name="prepare" primary="true">
+      <SourceLine endBytecode="122" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="397" end="440" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java" startBytecode="0" />
+      <Message>In method run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.prepare()</Message>
+    </Method>
+    <SourceLine endBytecode="12" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="398" end="398" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java" startBytecode="12" primary="true">
+      <Message>At DefaultRatchetLifecycle.java:[line 398]</Message>
+    </SourceLine>
+    <SourceLine role="SOURCE_LINE_ANOTHER_INSTANCE" endBytecode="192" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="429" end="429" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java" startBytecode="192">
+      <Message>Another occurrence at DefaultRatchetLifecycle.java:[line 429]</Message>
+    </SourceLine>
+  </BugInstance>
+  <!-- The lock is taken immediately before each try block whose finally releases it. -->
+  <BugInstance instanceOccurrenceNum="0" instanceHash="a7635c74c52c55e1a94b660e762abda" cweid="833" rank="17" abbrev="CWO" category="MT_CORRECTNESS" priority="3" type="CWO_CLOSED_WITHOUT_OPENED" instanceOccurrenceMax="0">
+    <ShortMessage>Method releases lock without opening it</ShortMessage>
+    <LongMessage>run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.startEngine(boolean) releases lock without acquiring it in the first place</LongMessage>
+    <Class classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" classAnnotationNames="jakarta.enterprise.context.ApplicationScoped" primary="true">
+      <SourceLine classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="71" end="684" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java">
+        <Message>At DefaultRatchetLifecycle.java:[lines 71-684]</Message>
+      </SourceLine>
+      <Message>In class run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle</Message>
+    </Class>
+    <Method isStatic="false" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" signature="(Z)V" name="startEngine" primary="true">
+      <SourceLine endBytecode="321" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="306" end="369" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java" startBytecode="0" />
+      <Message>In method run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle.startEngine(boolean)</Message>
+    </Method>
+    <SourceLine endBytecode="340" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="345" end="345" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java" startBytecode="340" primary="true">
+      <Message>At DefaultRatchetLifecycle.java:[line 345]</Message>
+    </SourceLine>
+    <SourceLine role="SOURCE_LINE_ANOTHER_INSTANCE" endBytecode="466" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="331" end="331" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java" startBytecode="466">
+      <Message>Another occurrence at DefaultRatchetLifecycle.java:[line 331]</Message>
+    </SourceLine>
+    <SourceLine role="SOURCE_LINE_ANOTHER_INSTANCE" endBytecode="666" classname="run.ratchet.ri.cdi.internal.DefaultRatchetLifecycle" start="361" end="361" sourcepath="run/ratchet/ri/cdi/internal/DefaultRatchetLifecycle.java" sourcefile="DefaultRatchetLifecycle.java" startBytecode="666">
+      <Message>Another occurrence at DefaultRatchetLifecycle.java:[line 361]</Message>
+    </SourceLine>
+  </BugInstance>
+  <!-- The lock is taken immediately before the try block whose finally releases it. -->
+  <BugInstance instanceOccurrenceNum="0" instanceHash="3d81376ecbf3fd4145430c33fee56f44" cweid="833" rank="17" abbrev="CWO" category="MT_CORRECTNESS" priority="3" type="CWO_CLOSED_WITHOUT_OPENED" instanceOccurrenceMax="0">
+    <ShortMessage>Method releases lock without opening it</ShortMessage>
+    <LongMessage>run.ratchet.ri.core.RetryBufferManager.isBufferEmpty(JobExecutionType) releases lock without acquiring it in the first place</LongMessage>
+    <Class classname="run.ratchet.ri.core.RetryBufferManager" classAnnotationNames="jakarta.enterprise.context.ApplicationScoped" primary="true">
+      <SourceLine classname="run.ratchet.ri.core.RetryBufferManager" start="61" end="387" sourcepath="run/ratchet/ri/core/RetryBufferManager.java" sourcefile="RetryBufferManager.java">
+        <Message>At RetryBufferManager.java:[lines 61-387]</Message>
+      </SourceLine>
+      <Message>In class run.ratchet.ri.core.RetryBufferManager</Message>
+    </Class>
+    <Method isStatic="false" classname="run.ratchet.ri.core.RetryBufferManager" signature="(Lrun/ratchet/store/entity/JobExecutionType;)Z" name="isBufferEmpty" primary="true">
+      <SourceLine endBytecode="25" classname="run.ratchet.ri.core.RetryBufferManager" start="224" end="231" sourcepath="run/ratchet/ri/core/RetryBufferManager.java" sourcefile="RetryBufferManager.java" startBytecode="0" />
+      <Message>In method run.ratchet.ri.core.RetryBufferManager.isBufferEmpty(JobExecutionType)</Message>
+    </Method>
+    <SourceLine endBytecode="29" classname="run.ratchet.ri.core.RetryBufferManager" start="226" end="226" sourcepath="run/ratchet/ri/core/RetryBufferManager.java" sourcefile="RetryBufferManager.java" startBytecode="29" primary="true">
+      <Message>At RetryBufferManager.java:[line 226]</Message>
+    </SourceLine>
+  </BugInstance>
+  <!-- Only the worker thread that runs the job reads or writes fatalRecoveryOffered. -->
+  <BugInstance instanceOccurrenceNum="0" instanceHash="94d21779f0a9a3e6d900ba6cdb29f5da" cweid="413" rank="14" abbrev="AT" category="MT_CORRECTNESS" priority="2" type="AT_STALE_THREAD_WRITE_OF_PRIMITIVE" instanceOccurrenceMax="0">
+    <ShortMessage>This write of this shared primitive variable may not be visible to other threads</ShortMessage>
+    <LongMessage>Shared primitive variable "fatalRecoveryOffered" in one thread may not yield the value of the most recent write from another thread</LongMessage>
+    <Class classname="run.ratchet.ri.core.internal.AttemptFailure$WorkerRetry" primary="true">
+      <SourceLine classname="run.ratchet.ri.core.internal.AttemptFailure$WorkerRetry" start="589" end="1012" sourcepath="run/ratchet/ri/core/internal/AttemptFailure.java" sourcefile="AttemptFailure.java">
+        <Message>At AttemptFailure.java:[lines 589-1012]</Message>
+      </SourceLine>
+      <Message>In class run.ratchet.ri.core.internal.AttemptFailure$WorkerRetry</Message>
+    </Class>
+    <Method isStatic="false" classname="run.ratchet.ri.core.internal.AttemptFailure$WorkerRetry" signature="(Ljava/lang/Error;)V" name="handOffFatalWrite" primary="true">
+      <SourceLine endBytecode="405" classname="run.ratchet.ri.core.internal.AttemptFailure$WorkerRetry" start="746" end="774" sourcepath="run/ratchet/ri/core/internal/AttemptFailure.java" sourcefile="AttemptFailure.java" startBytecode="0" />
+      <Message>In method run.ratchet.ri.core.internal.AttemptFailure$WorkerRetry.handOffFatalWrite(Error)</Message>
+    </Method>
+    <Field isStatic="false" classname="run.ratchet.ri.core.internal.AttemptFailure$WorkerRetry" signature="Z" name="fatalRecoveryOffered" primary="true">
+      <SourceLine classname="run.ratchet.ri.core.internal.AttemptFailure$WorkerRetry" sourcepath="run/ratchet/ri/core/internal/AttemptFailure.java" sourcefile="AttemptFailure.java">
+        <Message>In AttemptFailure.java</Message>
+      </SourceLine>
+      <Message>Field run.ratchet.ri.core.internal.AttemptFailure$WorkerRetry.fatalRecoveryOffered</Message>
+    </Field>
+    <SourceLine endBytecode="2" classname="run.ratchet.ri.core.internal.AttemptFailure$WorkerRetry" start="746" end="746" sourcepath="run/ratchet/ri/core/internal/AttemptFailure.java" sourcefile="AttemptFailure.java" startBytecode="2" primary="true">
+      <Message>At AttemptFailure.java:[line 746]</Message>
+    </SourceLine>
+  </BugInstance>
+  <!-- The worker clears mayWrite only after the retry drain has returned the write. A later hand-off passes
+       through the drain's lock, so the thread that runs it sees the change. -->
+  <BugInstance instanceOccurrenceNum="0" instanceHash="38efd76b9bd73934bcd8f7587f0a3eae" cweid="413" rank="14" abbrev="AT" category="MT_CORRECTNESS" priority="2" type="AT_STALE_THREAD_WRITE_OF_PRIMITIVE" instanceOccurrenceMax="0">
+    <ShortMessage>This write of this shared primitive variable may not be visible to other threads</ShortMessage>
+    <LongMessage>Shared primitive variable "mayWrite" in one thread may not yield the value of the most recent write from another thread</LongMessage>
+    <Class classname="run.ratchet.ri.core.internal.AttemptOutcome$PendingTerminalWrite" primary="true">
+      <SourceLine classname="run.ratchet.ri.core.internal.AttemptOutcome$PendingTerminalWrite" start="416" end="474" sourcepath="run/ratchet/ri/core/internal/AttemptOutcome.java" sourcefile="AttemptOutcome.java">
+        <Message>At AttemptOutcome.java:[lines 416-474]</Message>
+      </SourceLine>
+      <Message>In class run.ratchet.ri.core.internal.AttemptOutcome$PendingTerminalWrite</Message>
+    </Class>
+    <Method isStatic="false" classname="run.ratchet.ri.core.internal.AttemptOutcome$PendingTerminalWrite" signature="()V" name="restrictToKnownOutcome" primary="true">
+      <SourceLine endBytecode="51" classname="run.ratchet.ri.core.internal.AttemptOutcome$PendingTerminalWrite" start="432" end="433" sourcepath="run/ratchet/ri/core/internal/AttemptOutcome.java" sourcefile="AttemptOutcome.java" startBytecode="0" />
+      <Message>In method run.ratchet.ri.core.internal.AttemptOutcome$PendingTerminalWrite.restrictToKnownOutcome()</Message>
+    </Method>
+    <Field isStatic="false" classname="run.ratchet.ri.core.internal.AttemptOutcome$PendingTerminalWrite" signature="Z" name="mayWrite" primary="true">
+      <SourceLine classname="run.ratchet.ri.core.internal.AttemptOutcome$PendingTerminalWrite" sourcepath="run/ratchet/ri/core/internal/AttemptOutcome.java" sourcefile="AttemptOutcome.java">
+        <Message>In AttemptOutcome.java</Message>
+      </SourceLine>
+      <Message>Field run.ratchet.ri.core.internal.AttemptOutcome$PendingTerminalWrite.mayWrite</Message>
+    </Field>
+    <SourceLine endBytecode="2" classname="run.ratchet.ri.core.internal.AttemptOutcome$PendingTerminalWrite" start="432" end="432" sourcepath="run/ratchet/ri/core/internal/AttemptOutcome.java" sourcefile="AttemptOutcome.java" startBytecode="2" primary="true">
+      <Message>At AttemptOutcome.java:[line 432]</Message>
+    </SourceLine>
+  </BugInstance>
+  <!-- The lock is taken and released at once, to wait for a running relay pass to finish. -->
+  <BugInstance instanceOccurrenceNum="0" instanceHash="3ff86de4784a6ab0e5e1b08b320ce45" cweid="833" rank="17" abbrev="CWO" category="MT_CORRECTNESS" priority="3" type="CWO_CLOSED_WITHOUT_OPENED" instanceOccurrenceMax="0">
+    <ShortMessage>Method releases lock without opening it</ShortMessage>
+    <LongMessage>run.ratchet.ri.core.internal.TerminalEventRelay.stop() releases lock without acquiring it in the first place</LongMessage>
+    <Class classname="run.ratchet.ri.core.internal.TerminalEventRelay" classAnnotationNames="jakarta.enterprise.context.ApplicationScoped" primary="true">
+      <SourceLine classname="run.ratchet.ri.core.internal.TerminalEventRelay" start="41" end="174" sourcepath="run/ratchet/ri/core/internal/TerminalEventRelay.java" sourcefile="TerminalEventRelay.java">
+        <Message>At TerminalEventRelay.java:[lines 41-174]</Message>
+      </SourceLine>
+      <Message>In class run.ratchet.ri.core.internal.TerminalEventRelay</Message>
+    </Class>
+    <Method isStatic="false" classname="run.ratchet.ri.core.internal.TerminalEventRelay" signature="()V" name="stop" primary="true">
+      <SourceLine endBytecode="18" classname="run.ratchet.ri.core.internal.TerminalEventRelay" start="104" end="110" sourcepath="run/ratchet/ri/core/internal/TerminalEventRelay.java" sourcefile="TerminalEventRelay.java" startBytecode="0" />
+      <Message>In method run.ratchet.ri.core.internal.TerminalEventRelay.stop()</Message>
+    </Method>
+    <SourceLine endBytecode="26" classname="run.ratchet.ri.core.internal.TerminalEventRelay" start="108" end="108" sourcepath="run/ratchet/ri/core/internal/TerminalEventRelay.java" sourcefile="TerminalEventRelay.java" startBytecode="26" primary="true">
+      <Message>At TerminalEventRelay.java:[line 108]</Message>
+    </SourceLine>
+  </BugInstance>
+</BugCollection>

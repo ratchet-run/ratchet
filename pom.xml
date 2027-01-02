@@ -199,7 +199,7 @@
     <license-maven-plugin.version>2.7.1</license-maven-plugin.version>
     <maven-antrun-plugin.version>3.1.0</maven-antrun-plugin.version>
     <maven-enforcer-plugin.version>3.5.0</maven-enforcer-plugin.version>
-    <spotbugs-maven-plugin.version>4.9.3.0</spotbugs-maven-plugin.version>
+    <spotbugs-maven-plugin.version>4.10.5.0</spotbugs-maven-plugin.version>
     <asm.version>9.11.1</asm.version>
     <pitest-maven-plugin.version>1.19.1</pitest-maven-plugin.version>
     <pitest-junit5-plugin.version>1.2.2</pitest-junit5-plugin.version>
@@ -1379,12 +1379,9 @@
           <artifactId>spotbugs-maven-plugin</artifactId>
           <version>${spotbugs-maven-plugin.version}</version>
           <!--
-            SpotBugs 4.9.3 pins ASM 9.7.1, whose ClassReader rejects Java 25
-            bytecode (class file major version 69). The analyzer parses the
-            *running* JDK's runtime classes, so on a JDK 25 toolchain it fails
-            with "Unsupported class file major version 69" before analyzing a
-            single project class. Override the full ASM family to a build that
-            understands Java 25. ASM is unshaded here, so this override takes.
+            The analyzer parses the *running* JDK's runtime classes, so its ASM must
+            understand that JDK's bytecode. Keep the full ASM family on the project's
+            version. ASM is unshaded here, so this override takes.
           -->
           <dependencies>
             <dependency>
