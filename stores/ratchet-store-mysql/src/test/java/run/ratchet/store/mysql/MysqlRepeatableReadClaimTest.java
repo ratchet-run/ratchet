@@ -41,7 +41,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.ratchet.api.BackoffPolicy;
 import run.ratchet.api.JobPriority;
 import run.ratchet.api.NodeTagFilter;
@@ -267,8 +270,8 @@ class MysqlRepeatableReadClaimTest {
     }
   }
 
-  @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(
+  @ParameterizedTest
+  @ValueSource(
       strings = {"status='PAUSED'", "scheduled_time=NOW(3)+INTERVAL 1 HOUR", "status='RUNNING'"})
   void rechecksEligibilityAfterAnOlderSnapshot(String change) {
     var job = fixture.store().create(fixture.newPendingJob());
@@ -363,7 +366,7 @@ class MysqlRepeatableReadClaimTest {
     }
   }
 
-  @org.junit.jupiter.api.RepeatedTest(3)
+  @RepeatedTest(3)
   void concurrentSmallQueueClaimsDoNotScanOtherOwnersRows() throws Exception {
     for (int i = 0; i < 16; i++) fixture.store().create(fixture.newPendingJob());
     var workers = Executors.newFixedThreadPool(2);

@@ -8616,8 +8616,8 @@ class JobTaskTest {
     verify(jobStore, never()).getJobStatus(any(UUID.class));
   }
 
-  @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
   void completedPayloadSurvivesUnavailableCancellationReadWithoutReexecution(boolean transitionWins)
       throws Exception {
     JobEntity job = createTestJob();

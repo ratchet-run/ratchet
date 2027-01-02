@@ -24,6 +24,7 @@ import org.springframework.aop.support.AopUtils;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.*;
+import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -57,7 +58,7 @@ public class SqlNativeLifecycle {
   }
 
   @Bean
-  @org.springframework.core.annotation.Order(-40)
+  @Order(-40)
   ApplicationRunner verifyAdvice(
       Environment environment,
       ApplicationContext context,
