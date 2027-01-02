@@ -32,6 +32,10 @@ version: 2
 # versions that must match the Quarkus 3.20 LTS and Quarkus 4 platforms, so
 # update them by hand together with the platform. Security updates still arrive.
 #
+# Maven and its wrapper are ignored because of that skipped folder: Dependabot
+# runs Maven to update them, and Maven fails when a module is missing. Update
+# .mvn/wrapper by hand. Security updates are not affected.
+#
 # Maven updates that need extra work, such as reformatting, new findings, or
 # documented test versions, have their own groups. Keep the "*" pattern in
 # minor-and-patch: Dependabot ranks a group without patterns above a group with
@@ -106,6 +110,14 @@ updates:
       - dependency-name: "io.netty:*"
         update-types:
           - version-update:semver-minor
+      - dependency-name: "org.apache.maven:apache-maven"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: "org.apache.maven.wrapper:maven-wrapper"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
 
   - package-ecosystem: github-actions
     directory: /
