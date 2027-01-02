@@ -1,6 +1,6 @@
 # Ratchet Spring Boot
 
-The SQL and MongoDB starters run Ratchet in Spring Boot 3.5 and 4.1 applications on Java 17 and 21.
+The SQL and MongoDB starters run Ratchet in Spring Boot 3.5 and 4.2 applications on Java 17 and 21.
 Verify starters built from the current checkout against an isolated staged
 Maven repository.
 
@@ -21,7 +21,7 @@ isolated in the Spring JPA module. The runtime ownership restriction is document
 
 ## Native images
 
-Native support is verified with Spring Boot **3.5.16 and 4.1.1**, **GraalVM 25**,
+Native support is verified with Spring Boot **3.5.16 and 4.2.1**, **GraalVM 25**,
 and PostgreSQL, MySQL, Oracle, SQL Server, and MongoDB. SQL images use Hibernate;
 EclipseLink remains a JVM configuration. Java 17/21 JVM coverage remains in CI.
 The ten native CI cells build real executables and run them against real databases.

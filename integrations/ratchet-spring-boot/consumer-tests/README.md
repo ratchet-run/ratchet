@@ -37,11 +37,11 @@ Then run the independent consumer reactor. These commands do not use Ratchet's r
   -pl :sql-consumer -am verify
 
 ./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dspring-boot.version=4.1.1 -Dstore=mysql \
+  -Dspring-boot.version=4.2.1 -Dstore=mysql \
   -pl :sql-consumer -am verify
 
 ./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dspring-boot.version=4.1.1 \
+  -Dspring-boot.version=4.2.1 \
   -pl :mongodb-consumer -am verify
 ```
 
@@ -55,7 +55,7 @@ startup to fail with both installed provider names. Stage both store artifacts f
 
 ```bash
 ./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dspring-boot.version=4.1.1 -Dstore=postgresql -Pmultiple-sql-dialects \
+  -Dspring-boot.version=4.2.1 -Dstore=postgresql -Pmultiple-sql-dialects \
   -pl :sql-consumer -am -Dtest=ZZZ_NoMatch -Dsurefire.failIfNoSpecifiedTests=false \
   -Dit.test=MultipleSqlDialectsIT -Dfailsafe.failIfNoSpecifiedTests=false verify
 ```
@@ -66,7 +66,7 @@ Run the same PostgreSQL consumer with EclipseLink and Hibernate excluded:
 
 ```bash
 ./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dspring-boot.version=4.1.1 -Dstore=postgresql \
+  -Dspring-boot.version=4.2.1 -Dstore=postgresql \
   -P eclipselink,postgresql -pl :sql-consumer -am clean verify
 ```
 
@@ -85,7 +85,7 @@ and one unsupported CRUD stale-write contract. Real-clock delay tests remain ena
 also verify transaction propagation, application entity/converter coexistence, metadata
 forwarding, schema validation, and actual thread selection on Java 17/21.
 
-CI runs the five stores on Boot 3.5.16 and 4.1.1 with Java 17 and 21. Four additional PostgreSQL
+CI runs the five stores on Boot 3.5.16 and 4.2.1 with Java 17 and 21. Four additional PostgreSQL
 cells select EclipseLink. The root `unit-tests` job also runs the Spring auto-configuration tests
 and architecture rules. Both jobs feed the required `CI required` check. The consumer matrix runs
 on code PRs, pushes to `main`, and release verification; it skips docs-only PRs and the merge queue.
@@ -112,7 +112,7 @@ Boot's parent or its native profile.
   -pl :sql-consumer -am -Pnative clean verify
 
 ./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dspring-boot.version=4.1.1 \
+  -Dspring-boot.version=4.2.1 \
   -pl :mongodb-consumer -am -Pnative clean verify
 ```
 
@@ -184,26 +184,26 @@ Stage the starter, Micrometer, and PostgreSQL artifacts from the repository root
 
 # Native executable; use GraalVM 25 as described above.
 ./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dspring-boot.version=4.1.1 -Dstore=postgresql \
+  -Dspring-boot.version=4.2.1 -Dstore=postgresql \
   -pl :sql-consumer -am -Pmicrometer,native clean verify \
   -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false \
   -Dit.test=SqlMicrometerIT -Dfailsafe.failIfNoSpecifiedTests=false
 ```
 
-CI runs this scenario on PostgreSQL with Boot 3.5.16 and 4.1.1 on the JVM,
-plus one Boot 4.1.1 native cell. Process output is written to `sql/target/micrometer.log`.
+CI runs this scenario on PostgreSQL with Boot 3.5.16 and 4.2.1 on the JVM,
+plus one Boot 4.2.1 native cell. Process output is written to `sql/target/micrometer.log`.
 
 ## Spring runtime failure scenarios
 
 The `runtime` profile adds real application tests for the Spring integration. It uses PostgreSQL
 for JPA and both PostgreSQL and MongoDB for process recovery and encryption. These tests have a
-separate four-cell Java 17/21 and Boot 3.5.16/4.1.1 CI gate; the existing five-store JVM and native
+separate four-cell Java 17/21 and Boot 3.5.16/4.2.1 CI gate; the existing five-store JVM and native
 matrices remain in place. `runtime-boot4` supplies Boot 4's separate Flyway/Liquibase auto-configuration
 modules. Use both profiles on Boot 4 and just `runtime` on Boot 3:
 
 ```bash
 ./mvnw -B -ntp -f integrations/ratchet-spring-boot/consumer-tests/pom.xml \
-  -Dspring-boot.version=4.1.1 -Dstore=postgresql -Pruntime,runtime-boot4 verify \
+  -Dspring-boot.version=4.2.1 -Dstore=postgresql -Pruntime,runtime-boot4 verify \
   -Dtest=NoJvmTests -Dsurefire.failIfNoSpecifiedTests=false \
   '-Dit.test=*RuntimeIT' -Dfailsafe.failIfNoSpecifiedTests=false
 ```
