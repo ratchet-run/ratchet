@@ -175,7 +175,7 @@
     -->
     <glassfish.version>8.0.5</glassfish.version>
     <glassfish-arquillian.version>2.2.5</glassfish-arquillian.version>
-    <openliberty.version>26.0.0.9</openliberty.version>
+    <openliberty.version>26.0.0.11</openliberty.version>
     <openliberty-arquillian.version>2.1.4</openliberty-arquillian.version>
     <mysql-connector.version>8.4.0</mysql-connector.version>
     <protobuf-java.version>3.25.9</protobuf-java.version>
