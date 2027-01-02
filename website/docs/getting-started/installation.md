@@ -251,7 +251,7 @@ Servers known to work:
 | Open Liberty EE 11 | `webProfile-11.0` (26.0.0.5 or later) on JDK 21+; CI-managed tests currently use 26.0.0.9 | Jakarta EE 11 runtime |
 | Payara EE 10 | Payara Community 6; CI-managed tests currently use 6.2025.11 | Jakarta EE 10 runtime. Payara Community 6 reached end of life with 6.2025.11 |
 | Payara EE 11 | Payara Community 7; CI-managed tests currently use 7.2026.9 | Jakarta EE 11 runtime; requires JDK 21+ |
-| GlassFish EE 11 | GlassFish 8 / Omnifish line; CI-managed tests currently use 8.0.1 | Jakarta EE 11 runtime; currently tracked with a known upstream workaround |
+| GlassFish EE 11 | GlassFish 8 / Omnifish line; CI-managed tests currently use 8.0.5 | Jakarta EE 11 runtime; currently tracked with a known upstream workaround |
 
 In an EAR, how Ratchet starts depends on the server. See [Starting Ratchet in an EAR](/getting-started/configuration#starting-ratchet-in-an-ear).
 

@@ -168,7 +168,7 @@
     <payara-arquillian.version>4.0.alpha4</payara-arquillian.version>
     <!--
       Eclipse GlassFish 8 is the Jakarta EE 11 reference implementation
-      (8.0.0 GA Feb 5 2026; 8.0.1 latest stable). Requires JDK 21+ at
+      (8.0.0 GA Feb 5 2026). Requires JDK 21+ at
       runtime — the glassfish-managed testsuite profile enforces this with
       maven-enforcer-plugin. CI runs on JDK 21 while main sources retain
       their Java 17 compiler release.
