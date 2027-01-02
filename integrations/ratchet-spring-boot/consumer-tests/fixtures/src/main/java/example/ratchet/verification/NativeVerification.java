@@ -32,7 +32,9 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.context.annotation.Profile;
 import org.springframework.context.annotation.Scope;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
@@ -54,8 +56,8 @@ import run.ratchet.spring.boot.autoconfigure.RegisterRatchetTypes;
 /**
  * Executed inside the application process; Testcontainers and assertions stay in the JVM harness.
  */
-@org.springframework.context.annotation.Profile("verification")
-@org.springframework.context.annotation.Import(RuntimeVerification.class)
+@Profile("verification")
+@Import(RuntimeVerification.class)
 @Configuration(proxyBeanMethods = false)
 @RegisterRatchetTypes(
     value = {DeniedJob.class, LibrarySubmitter.class},

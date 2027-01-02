@@ -21,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
@@ -85,10 +86,7 @@ public class RuntimeWebApplication {
   }
 
   @Bean
-  @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
-      name = "fixture.recurring",
-      havingValue = "true",
-      matchIfMissing = true)
+  @ConditionalOnProperty(name = "fixture.recurring", havingValue = "true", matchIfMissing = true)
   RecurringProbe runtimeRecurringProbe(JdbcTemplate jdbc) {
     return new RecurringProbe(jdbc);
   }
